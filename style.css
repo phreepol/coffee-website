@@ -1,0 +1,347 @@
+/* ==========================================================
+   Reset CSS
+   ล้างค่าเริ่มต้นที่เบราว์เซอร์ใส่มาให้ เพื่อให้ทุกเบราว์เซอร์แสดงผลเหมือนกัน
+   ========================================================== */
+
+/* * คือเลือกทุกองค์ประกอบในหน้าเว็บ */
+* {
+    margin: 0;                  /* ลบระยะห่างด้านนอก */
+    padding: 0;                 /* ลบระยะห่างด้านใน */
+    box-sizing: border-box;     /* ให้ width รวม padding และ border แล้ว คำนวณขนาดง่ายขึ้น */
+    font-family: Arial, sans-serif; /* ฟอนต์หลัก ถ้าไม่มี Arial จะใช้ฟอนต์ sans-serif แทน */
+}
+
+html {
+    scroll-behavior: smooth;    /* เมื่อกดลิงก์ #... หน้าเว็บจะเลื่อนแบบนุ่มนวล */
+}
+
+body {
+    background: #faf7f2;        /* สีพื้นหลังโทนครีม */
+    color: #3e2723;             /* สีตัวอักษรโทนน้ำตาลเข้ม (สีกาแฟ) */
+}
+
+
+/* ==========================================================
+   Header (ส่วนหัวและเมนูนำทาง)
+   ========================================================== */
+header {
+    background: #3e2723;        /* พื้นหลังสีน้ำตาลเข้ม */
+    padding: 20px 8%;           /* บน-ล่าง 20px, ซ้าย-ขวา 8% ของความกว้างจอ */
+}
+
+.navbar {
+    display: flex;                      /* จัดเรียงลูกในแนวนอน */
+    justify-content: space-between;     /* โลโก้ชิดซ้าย เมนูชิดขวา */
+    align-items: center;                /* จัดให้อยู่กึ่งกลางแนวตั้ง */
+}
+
+.logo {
+    color: #f5deb3;             /* สีโลโก้โทนครีมทอง */
+}
+
+.nav-menu {
+    display: flex;              /* เรียงรายการเมนูเป็นแนวนอน */
+    list-style: none;           /* ลบจุด (bullet) หน้ารายการ */
+    gap: 25px;                  /* ระยะห่างระหว่างเมนูแต่ละอัน */
+}
+
+.nav-menu a {
+    color: white;               /* ลิงก์สีขาว */
+    text-decoration: none;      /* ลบเส้นใต้ลิงก์ */
+    transition: 0.3s;           /* เปลี่ยนสีอย่างนุ่มนวลใน 0.3 วินาที */
+}
+
+/* :hover = เมื่อเอาเมาส์ไปชี้ */
+.nav-menu a:hover {
+    color: #d7a86e;             /* เปลี่ยนเป็นสีน้ำตาลอ่อน */
+}
+
+
+/* ==========================================================
+   Hero Banner (แบนเนอร์ใหญ่ด้านบน)
+   ========================================================== */
+.hero {
+    min-height: 550px;          /* ความสูงขั้นต่ำของแบนเนอร์ */
+
+    /* พื้นหลัง 2 ชั้น:
+       ชั้นบน = linear-gradient สีดำโปร่งแสง 50% ช่วยให้ตัวหนังสือสีขาวอ่านง่าย
+       ชั้นล่าง = รูปภาพร้านกาแฟ
+       center/cover = จัดรูปไว้ตรงกลาง และขยายให้เต็มพื้นที่ */
+    background:
+        linear-gradient(
+            rgba(0,0,0,0.5),
+            rgba(0,0,0,0.5)
+        ),
+        url("https://images.unsplash.com/photo-1442512595331-e89e73853f31?w=1600")
+        center/cover;
+
+    display: flex;
+    align-items: center;        /* จัดเนื้อหาให้อยู่กึ่งกลางแนวตั้ง */
+    padding: 60px 10%;
+}
+
+.hero-content {
+    color: white;               /* ตัวอักษรในแบนเนอร์สีขาว */
+    max-width: 600px;           /* จำกัดความกว้างข้อความไม่ให้ยาวเกินไป */
+}
+
+.hero h1 {
+    font-size: 48px;            /* หัวข้อขนาดใหญ่ */
+    margin-bottom: 20px;
+}
+
+.hero p {
+    font-size: 18px;
+    margin-bottom: 30px;
+    line-height: 1.8;           /* ระยะห่างระหว่างบรรทัด 1.8 เท่าของขนาดตัวอักษร */
+}
+
+/* ปุ่มที่ใช้ร่วมกันทั้งเว็บ (class="btn") */
+.btn {
+    display: inline-block;      /* ให้ลิงก์กำหนด padding ได้เหมือนปุ่ม */
+    background: #b88655;        /* สีพื้นปุ่มน้ำตาลกาแฟนม */
+    color: white;
+    padding: 13px 28px;         /* ระยะห่างด้านใน บน-ล่าง 13px ซ้าย-ขวา 28px */
+    text-decoration: none;
+    border-radius: 5px;         /* มุมโค้งมน */
+    transition: 0.3s;
+}
+
+.btn:hover {
+    background: #795548;        /* เอาเมาส์ชี้แล้วสีเข้มขึ้น */
+}
+
+
+/* ==========================================================
+   About Us (เกี่ยวกับเรา)
+   ========================================================== */
+.about {
+    display: flex;              /* วางรูปและข้อความเคียงกันแนวนอน */
+    align-items: center;
+    gap: 50px;                  /* ระยะห่างระหว่างรูปกับข้อความ */
+    padding: 80px 10%;
+}
+
+/* flex: 1 = ให้รูปและข้อความกว้างเท่ากัน (แบ่งครึ่ง) */
+.about-img,
+.about-text {
+    flex: 1;
+}
+
+.about-img img {
+    width: 100%;                /* รูปกว้างเต็มกล่อง ย่อขยายตามจอ */
+    border-radius: 12px;
+}
+
+.about-text h2 {
+    font-size: 32px;
+    margin-bottom: 20px;
+}
+
+.about-text p {
+    line-height: 1.9;
+    margin-bottom: 25px;
+}
+
+
+/* ==========================================================
+   Menu (เมนูเครื่องดื่ม)
+   ========================================================== */
+.menu {
+    padding: 80px 10%;
+    text-align: center;         /* จัดข้อความกึ่งกลาง */
+    background: #eee5d9;        /* พื้นหลังสีเบจ แยกให้ต่างจาก section อื่น */
+}
+
+/* กำหนดขนาดหัวข้อ h2 ของหลาย section พร้อมกัน */
+.menu h2,
+.features h2,
+.contact h2 {
+    font-size: 32px;
+    margin-bottom: 15px;
+}
+
+.subtitle {
+    margin-bottom: 35px;
+}
+
+.menu-container {
+    display: grid;                          /* ใช้ระบบ Grid จัดเลย์เอาต์ */
+    grid-template-columns: repeat(3, 1fr);  /* แบ่ง 3 คอลัมน์กว้างเท่ากัน (1fr = 1 ส่วน) */
+    gap: 25px;                              /* ระยะห่างระหว่างการ์ด */
+}
+
+.menu-card {
+    background: white;
+    border-radius: 12px;
+    overflow: hidden;           /* ตัดส่วนที่ล้นออก ทำให้รูปมีมุมโค้งตามการ์ด */
+    padding-bottom: 25px;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.08); /* เงาจาง ๆ ใต้การ์ด */
+    transition: 0.3s;
+}
+
+.menu-card:hover {
+    transform: translateY(-8px); /* เอาเมาส์ชี้แล้วการ์ดลอยขึ้น 8px */
+}
+
+.menu-card img {
+    width: 100%;
+    height: 220px;              /* กำหนดความสูงรูปให้เท่ากันทุกการ์ด */
+    object-fit: cover;          /* ครอบรูปให้เต็มกรอบโดยไม่บิดเบี้ยว */
+}
+
+.menu-card h3 {
+    margin: 18px 0 10px;        /* บน 18px, ซ้ายขวา 0, ล่าง 10px */
+}
+
+.menu-card p {
+    margin-bottom: 12px;
+    color: #777;                /* คำอธิบายสีเทา */
+}
+
+/* ราคา */
+.menu-card span {
+    color: #a66b35;
+    font-size: 20px;
+    font-weight: bold;          /* ตัวหนา */
+}
+
+
+/* ==========================================================
+   Features (จุดเด่นของร้าน)
+   ========================================================== */
+.features {
+    padding: 80px 10%;
+    text-align: center;
+}
+
+.feature-container {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);  /* 3 คอลัมน์ */
+    gap: 25px;
+    margin-top: 35px;
+}
+
+.feature-box {
+    background: white;
+    padding: 35px 20px;
+    border-radius: 10px;
+    box-shadow: 0 3px 10px rgba(0,0,0,0.08);
+}
+
+.feature-box p {
+    margin-top: 15px;
+    color: #777;
+}
+
+
+/* ==========================================================
+   Contact (ติดต่อเรา)
+   ========================================================== */
+.contact {
+    text-align: center;
+    background: #eee5d9;
+    padding: 70px 20px;
+}
+
+.contact p {
+    margin-top: 15px;           /* เว้นระยะระหว่างแต่ละบรรทัดข้อมูลติดต่อ */
+}
+
+
+/* ==========================================================
+   Footer (ส่วนท้าย)
+   ========================================================== */
+footer {
+    background: #3e2723;        /* สีเดียวกับ Header ให้ดูเข้าชุดกัน */
+    color: white;
+    text-align: center;
+    padding: 22px;
+}
+
+
+/* ==========================================================
+   Responsive: แท็บเล็ต
+   @media (max-width: 768px) = ใช้คำสั่งด้านในเมื่อจอกว้างไม่เกิน 768px
+   ========================================================== */
+@media (max-width: 768px) {
+
+    .navbar {
+        flex-direction: column; /* เปลี่ยนเป็นแนวตั้ง: โลโก้อยู่บน เมนูอยู่ล่าง */
+        gap: 20px;
+    }
+
+    .nav-menu {
+        flex-wrap: wrap;            /* ถ้าเมนูยาวเกินจอให้ขึ้นบรรทัดใหม่ */
+        justify-content: center;    /* จัดเมนูไว้ตรงกลาง */
+        gap: 15px;
+    }
+
+    .hero h1 {
+        font-size: 36px;        /* ลดขนาดหัวข้อลง */
+    }
+
+    .about {
+        flex-direction: column; /* รูปอยู่บน ข้อความอยู่ล่าง */
+    }
+
+    .menu-container,
+    .feature-container {
+        grid-template-columns: repeat(2, 1fr); /* ลดเหลือ 2 คอลัมน์ */
+    }
+}
+
+
+/* ==========================================================
+   Responsive: มือถือ
+   ใช้เมื่อจอกว้างไม่เกิน 480px
+   (คำสั่งจากส่วนแท็บเล็ตด้านบนยังทำงานอยู่ด้วย เพราะ 480 < 768)
+   ========================================================== */
+@media (max-width: 480px) {
+
+    header {
+        padding: 20px 10px;     /* ลดระยะขอบซ้ายขวา */
+    }
+
+    .nav-menu {
+        gap: 12px;
+        font-size: 13px;        /* ตัวอักษรเมนูเล็กลงให้พอดีจอ */
+    }
+
+    .hero {
+        min-height: 420px;      /* แบนเนอร์เตี้ยลง */
+        padding: 40px 7%;
+    }
+
+    .hero h1 {
+        font-size: 30px;
+    }
+
+    .hero p {
+        font-size: 15px;
+    }
+
+    /* ลดระยะห่างของแต่ละ section */
+    .about,
+    .menu,
+    .features {
+        padding: 50px 7%;
+    }
+
+    /* ลดขนาดหัวข้อทุก section */
+    .about-text h2,
+    .menu h2,
+    .features h2,
+    .contact h2 {
+        font-size: 26px;
+    }
+
+    .menu-container,
+    .feature-container {
+        grid-template-columns: 1fr; /* เหลือ 1 คอลัมน์ การ์ดเรียงลงมาทีละใบ */
+    }
+
+    .menu-card img {
+        height: 200px;          /* รูปเตี้ยลงเล็กน้อย */
+    }
+}
