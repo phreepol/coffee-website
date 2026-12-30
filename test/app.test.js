@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { openStore } from '../src/store.js';
 import { createApp } from '../src/app.js';
+import { loadConfig } from '../src/config.js';
 
 const JPG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
 let server, base, store, dir, token, staff, owner;
@@ -36,7 +37,7 @@ before(async () => {
   server = createApp({ store, config, slipsDir: dir, baseUrl: 'http://shop.test' });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
-  assert.deepEqual(await (await call('GET', '/api/setup')).json(), { needed: true, allowed: true });
+  assert.deepEqual(await (await call('GET', '/api/setup')).json(), { needed: true, allowed: true, needCode: false });
   assert.equal(await setupVia('evil.test'), 403);
   const made = await call('POST', '/api/setup', { email: ' Owner@Shop.test ', password: 'owner-pass' });
   assert.equal(made.status, 200);
@@ -45,6 +46,34 @@ before(async () => {
   staff = await login('staff');
 });
 after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+test('ออนไลน์: ตั้งเจ้าของต้องใช้รหัสติดตั้ง คุกกี้เป็น Secure และจำกัดตาม IP จริง', async () => {
+  const s = openStore(':memory:');
+  const config = { shopName: 'T', promptpayId: '', setupCode: 'secret-code', behindRender: true };
+  const app = createApp({ store: s, config, slipsDir: dir, baseUrl: 'https://shop.test' });
+  await new Promise((r) => app.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${app.address().port}/api/setup`;
+  const post = (code, ip) => fetch(url, { method: 'POST', headers: { ...H, 'CF-Connecting-IP': ip }, body: JSON.stringify({ email: 'o@shop.test', password: 'owner-pass', code }) });
+  try {
+    assert.deepEqual(await (await fetch(url)).json(), { needed: true, allowed: true, needCode: true });
+    assert.equal((await post(undefined, '1.1.1.1')).status, 403);
+    for (let i = 0; i < 9; i++) assert.equal((await post('wrong', '1.1.1.1')).status, 403);
+    assert.equal((await post('secret-code', '1.1.1.1')).status, 429);
+    const ok = await post('secret-code', '2.2.2.2');
+    assert.equal(ok.status, 200);
+    assert.match(ok.headers.get('set-cookie'), /; Secure/);
+    assert.equal((await post('secret-code', '2.2.2.2')).status, 409);
+  } finally { app.close(); s.close(); }
+});
+
+test('ค่าจาก Environment ทับ config.json และไม่ถูกเขียนลงไฟล์', () => {
+  const file = path.join(dir, 'config.json');
+  const c = loadConfig(file, { RENDER: 'true', PORT: '10000', RENDER_EXTERNAL_URL: 'https://x.onrender.com', SETUP_CODE: 'abc', TABLES: '4', PROMPTPAY_ID: '0812345678' });
+  assert.deepEqual([c.port, c.baseUrl, c.setupCode, c.tables, c.promptpayId, c.behindRender], [10000, 'https://x.onrender.com', 'abc', 4, '0812345678', true]);
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /abc|10000|0812345678/);
+  assert.equal(loadConfig(file, {}).port, 3000);
+  assert.throws(() => loadConfig(file, { TABLES: 'x' }), /tables/);
+});
 
 test('หน้าเว็บเปิดได้ และไฟล์ภายในไม่รั่ว', async () => {
   for (const p of ['/', '/style.css', '/order', '/status', '/login', '/member', '/staff', '/owner', '/app.css'])

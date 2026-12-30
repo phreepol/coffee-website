@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { promptpayPayload } from './promptpay.js';
 
-export function loadConfig(file) {
+export function loadConfig(file, env = process.env) {
   if (!fs.existsSync(file)) {
     const fresh = {
       shopName: 'Coffee House',
@@ -18,6 +18,15 @@ export function loadConfig(file) {
   }
   // ตัด BOM ออก เผื่อแก้ไฟล์ด้วย Notepad
   const c = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+  // บนโฮสต์ออนไลน์ ตั้งค่าผ่าน Environment แทนการแก้ไฟล์
+  for (const [name, key] of [['SHOP_NAME', 'shopName'], ['PROMPTPAY_ID', 'promptpayId'], ['PROMPTPAY_NAME', 'promptpayName']])
+    if (env[name]) c[key] = env[name].trim();
+  if (env.TABLES) c.tables = Number(env.TABLES);
+  if (env.PORT) c.port = Number(env.PORT);
+  const publicUrl = env.BASE_URL || env.RENDER_EXTERNAL_URL;
+  if (publicUrl) c.baseUrl = publicUrl;
+  c.setupCode = env.SETUP_CODE ?? '';
+  c.behindRender = env.RENDER === 'true';
   const need = (ok, message) => { if (!ok) throw new Error(`config.json: ${message}`); };
   for (const key of ['shopName', 'promptpayId', 'promptpayName', 'baseUrl'])
     need(typeof c[key] === 'string', `${key} ต้องเป็นข้อความในเครื่องหมายคำพูด`);

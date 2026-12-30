@@ -1,0 +1,21 @@
+# ตั้งค่าสำหรับ Render: New > Blueprint (มีค่าใช้จ่ายรายเดือน)
+services:
+  - type: web
+    name: coffee-house
+    runtime: node
+    region: singapore
+    plan: 0.5c-512mb # แผนฟรีใช้ดิสก์ถาวรไม่ได้
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /api/menu
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: COFFEE_HOME
+        value: /var/data
+      - key: SETUP_CODE # ใช้ตั้งบัญชีเจ้าของร้านครั้งแรก
+        generateValue: true
+    disk: # ฐานข้อมูลและรูปสลิป
+      name: coffee-data
+      mountPath: /var/data
+      sizeGB: 1

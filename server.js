@@ -30,6 +30,8 @@ server.listen(config.port, () => {
   console.log(`   พนักงาน:     ${baseUrl}/staff`);
   console.log(`   เจ้าของร้าน:  ${baseUrl}/owner`);
   if (!config.promptpayId) console.log('   ⚠ โหมดตัวอย่าง: ยังไม่ได้ใส่ promptpayId ใน config.json');
-  if (!store.hasOwner()) console.log(`   ⚠ ยังไม่มีบัญชีเจ้าของร้าน: เปิด http://localhost:${config.port}/login บนเครื่องนี้เพื่อตั้งอีเมลและรหัสผ่าน`);
+  if (!store.hasOwner()) console.log(config.setupCode
+    ? `   ⚠ ยังไม่มีบัญชีเจ้าของร้าน: เปิด ${baseUrl}/login?next=owner แล้วใช้รหัสติดตั้ง SETUP_CODE`
+    : `   ⚠ ยังไม่มีบัญชีเจ้าของร้าน: เปิด http://localhost:${config.port}/login บนเครื่องนี้เพื่อตั้งอีเมลและรหัสผ่าน`);
   openBrowser();
 });

@@ -2,7 +2,7 @@
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import QRCode from 'qrcode';
 import { AppError } from './store.js';
 import { promptpayPayload } from './promptpay.js';
@@ -10,6 +10,7 @@ import { promptpayPayload } from './promptpay.js';
 const ROOT = path.join(import.meta.dirname, '..');
 const MAX_JSON = 64 * 1024;
 const MAX_SLIP = 5 * 1024 * 1024;
+const MIN_FREE = 200 * 1024 * 1024; // เหลือที่ไว้ให้ฐานข้อมูลเสมอ
 const SESSION_MS = 12 * 3600_000;
 // สิทธิ์ที่แต่ละส่วนต้องการ -> บัญชีที่เข้าได้
 const ALLOWED = { owner: ['owner'], staff: ['owner', 'staff'], member: ['member'] };
@@ -94,12 +95,22 @@ function limiter(max, windowMs) {
 const isLocal = (req) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)
   && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host ?? '');
 
+const sameSecret = (a, b) => {
+  const digest = (v) => createHash('sha256').update(String(v)).digest();
+  return timingSafeEqual(digest(a), digest(b));
+};
+
 export function createApp({ store, config, slipsDir, baseUrl }) {
   const sessions = new Map(); // token -> { userId, until }
   const loginLimit = limiter(10, 15 * 60_000); // ต่อเครื่อง
   const accountLimit = limiter(30, 15 * 60_000); // ต่อบัญชี
   const registerLimit = limiter(10, 60 * 60_000);
   const orderLimit = limiter(60, 10 * 60_000);
+  const slipLimit = limiter(60, 10 * 60_000);
+  const setupLimit = limiter(10, 15 * 60_000);
+  // Render อยู่หลัง Cloudflare ซึ่งเขียนทับ header นี้เสมอ; ที่อื่นห้ามเชื่อ เพราะผู้ใช้ปลอมได้
+  const clientIp = (req) => (config.behindRender && req.headers['cf-connecting-ip']) || req.socket.remoteAddress;
+  const secure = baseUrl.startsWith('https://') ? '; Secure' : '';
   const qrOptions = { margin: 2, width: 480 };
 
   const sessionToken = (req) => /(?:^|;\s*)session=([\w-]+)/.exec(req.headers.cookie ?? '')?.[1];
@@ -114,7 +125,7 @@ export function createApp({ store, config, slipsDir, baseUrl }) {
     sessions.set(token, { userId, until: Date.now() + SESSION_MS });
     return { $headers: cookie(token, SESSION_MS / 1000), role: store.user(userId).role };
   }
-  const cookie = (value, maxAge) => ({ 'Set-Cookie': `session=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}` });
+  const cookie = (value, maxAge) => ({ 'Set-Cookie': `session=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secure}` });
 
   // [method, รูปแบบ URL, สิทธิ์ที่ต้องมี, ฟังก์ชัน] — ฟังก์ชันคืนค่าเป็น JSON ให้ลูกค้า
   const routes = [
@@ -128,7 +139,7 @@ export function createApp({ store, config, slipsDir, baseUrl }) {
     }],
     ['POST', /^\/api\/orders$/, null, async (req) => {
       const { token, items, requestId } = await readJson(req);
-      const ip = req.socket.remoteAddress;
+      const ip = clientIp(req);
       orderLimit.check(ip);
       const who = user(req);
       const id = store.createOrder({ token, items, requestId, memberId: who?.role === 'member' ? who.id : null });
@@ -147,7 +158,12 @@ export function createApp({ store, config, slipsDir, baseUrl }) {
     }],
     ['PUT', /^\/api\/orders\/([\w-]+)\/slip$/, null, async (req, [id]) => {
       store.order(id); // ไม่มีออร์เดอร์ = 404 ก่อนรับไฟล์
+      const ip = clientIp(req);
+      slipLimit.check(ip);
+      slipLimit.hit(ip);
       const body = await readBody(req, MAX_SLIP);
+      const disk = await fs.statfs(slipsDir);
+      if (disk.bavail * disk.bsize < MIN_FREE) throw new AppError(507, 'พื้นที่เก็บสลิปเต็ม กรุณาแจ้งพนักงาน');
       const file = `${randomUUID()}.${slipExtension(body)}`;
       const full = path.join(slipsDir, file);
       await fs.writeFile(full, body, { flag: 'wx' });
@@ -170,21 +186,27 @@ export function createApp({ store, config, slipsDir, baseUrl }) {
     }],
     ['POST', /^\/api\/register$/, null, async (req) => {
       const { email, password } = await readJson(req);
-      const ip = req.socket.remoteAddress;
+      const ip = clientIp(req);
       registerLimit.check(ip);
       registerLimit.hit(ip);
       return startSession(await store.createUser('member', { email, password }));
     }],
-    ['GET', /^\/api\/setup$/, null, (req) => ({ needed: !store.hasOwner(), allowed: isLocal(req) })],
+    ['GET', /^\/api\/setup$/, null, (req) => ({ needed: !store.hasOwner(), allowed: !!config.setupCode || isLocal(req), needCode: !!config.setupCode })],
     ['POST', /^\/api\/setup$/, null, async (req) => {
-      if (!isLocal(req)) throw new AppError(403, 'ตั้งบัญชีเจ้าของได้เฉพาะที่คอมพิวเตอร์ที่รันระบบ');
+      if (!config.setupCode && !isLocal(req)) throw new AppError(403, 'ตั้งบัญชีเจ้าของได้เฉพาะที่คอมพิวเตอร์ที่รันระบบ');
       if (store.hasOwner()) throw new AppError(409, 'มีบัญชีเจ้าของร้านแล้ว');
-      const { email, password } = await readJson(req);
+      const { email, password, code } = await readJson(req);
+      if (config.setupCode) {
+        const ip = clientIp(req);
+        setupLimit.check(ip);
+        setupLimit.hit(ip);
+        if (!sameSecret(code, config.setupCode)) throw new AppError(403, 'รหัสติดตั้งไม่ถูกต้อง');
+      }
       return startSession(await store.createUser('owner', { email, password }));
     }],
     ['POST', /^\/api\/login$/, null, async (req) => {
       const { email, password } = await readJson(req);
-      const ip = req.socket.remoteAddress;
+      const ip = clientIp(req);
       const account = String(email).trim().toLowerCase().slice(0, 254);
       loginLimit.check(ip);
       accountLimit.check(account);

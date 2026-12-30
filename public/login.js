@@ -43,6 +43,9 @@ function render() {
   $('password').minLength = isNew ? 8 : 0;
   $('againrow').hidden = !isNew;
   $('again').required = isNew;
+  const askCode = mode() === 'setup' && !!setup.needCode;
+  $('coderow').hidden = !askCode;
+  $('code').required = askCode;
   $('switch').hidden = !isCustomer;
   $('switch').textContent = registering ? 'มีบัญชีแล้ว? เข้าสู่ระบบ' : 'ยังไม่เป็นสมาชิก? สมัครสมาชิก';
   $('guest').hidden = !isCustomer || here;
@@ -58,7 +61,7 @@ $('form').onsubmit = (e) => {
   e.preventDefault();
   if (!$('againrow').hidden && $('password').value !== $('again').value) return toast('รหัสผ่านสองช่องไม่ตรงกัน');
   const url = { login: '/api/login', shop: '/api/login', register: '/api/register', setup: '/api/setup' }[mode()];
-  busy($('submit'), async () => { location.href = home((await api('POST', url, { email: $('email').value, password: $('password').value })).role); });
+  busy($('submit'), async () => { location.href = home((await api('POST', url, { email: $('email').value, password: $('password').value, ...(mode() === 'setup' ? { code: $('code').value } : {}) })).role); });
 };
 
 render();
