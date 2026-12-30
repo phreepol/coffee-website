@@ -109,6 +109,8 @@ export function createApp({ store, config, slipsDir, baseUrl }) {
   // [method, รูปแบบ URL, สิทธิ์ที่ต้องมี, ฟังก์ชัน] — ฟังก์ชันคืนค่าเป็น JSON ให้ลูกค้า
   const routes = [
     ['GET', /^\/api\/menu$/, null, () => ({ menu: store.menu().map(({ active, ...m }) => m) })],
+    // ให้ลูกค้าที่ไม่ได้สแกน QR เลือกโต๊ะเอง
+    ['GET', /^\/api\/tables$/, null, () => ({ shopName: config.shopName, tables: store.tables() })],
     ['GET', /^\/api\/table\/([\w-]+)$/, null, (_, [token]) => {
       const table = store.tableByToken(token);
       if (!table) throw new AppError(404, 'ไม่พบโต๊ะนี้ กรุณาสแกน QR ที่โต๊ะอีกครั้ง');

@@ -52,13 +52,27 @@ $('submit').onclick = (e) => busy(e.currentTarget, async () => {
 // กดย้อนกลับมา: เริ่มรายการใหม่ ไม่ให้ตะกร้าเดิมค้าง
 addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
 
-try {
-  const [table, list] = await Promise.all([api('GET', `/api/table/${encodeURIComponent(token) || '-'}`), api('GET', '/api/menu')]);
+// ไม่ได้สแกน QR: ให้เลือกโต๊ะก่อน
+async function pickTable() {
+  const { shopName, tables } = await api('GET', '/api/tables');
+  $('shop').textContent = `☕ ${shopName}`;
+  $('main').replaceChildren(h('h1', {}, 'คุณนั่งโต๊ะไหน?'),
+    h('p', { className: 'hint' }, 'ดูหมายเลขที่โต๊ะของคุณ พนักงานจะนำเครื่องดื่มไปเสิร์ฟที่โต๊ะนี้'),
+    h('div', { className: 'tablepick' }, tables.map((t) =>
+      h('a', { className: 'card', href: `/order?t=${encodeURIComponent(t.token)}`, ariaLabel: `โต๊ะ ${t.no}` }, t.no))));
+}
+
+async function showMenu() {
+  const [table, list] = await Promise.all([api('GET', `/api/table/${encodeURIComponent(token)}`), api('GET', '/api/menu')]);
   menu = list.menu;
   $('shop').textContent = `☕ ${table.shopName}`;
   $('table').textContent = `โต๊ะ ${table.table}`;
   $('main').replaceChildren(h('h1', {}, 'เลือกเครื่องดื่ม'),
     ...(menu.length ? menu.map(card) : [h('p', { className: 'empty' }, 'ขณะนี้ยังไม่มีเมนูเปิดขาย')]));
+}
+
+try {
+  await (token ? showMenu() : pickTable());
 } catch (err) {
   $('main').replaceChildren(h('p', { className: 'empty' }, err.message));
 }

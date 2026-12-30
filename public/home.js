@@ -1,6 +1,9 @@
 // ดึงเมนูล่าสุดมาแสดงในหน้าแรก ให้ราคาตรงกับระบบสั่งซื้อเสมอ
 import { api, baht, h } from './common.js';
 
+// ลิงก์ใน HTML ชี้ไป localhost เผื่อเปิดไฟล์ผ่าน Live Server; เมื่อเปิดจากระบบร้านให้ใช้ที่อยู่เดียวกัน (มือถือจึงกดได้)
+for (const a of document.querySelectorAll('.order-link')) a.href = '/order';
+
 try {
   const { menu } = await api('GET', '/api/menu');
   if (menu.length) {

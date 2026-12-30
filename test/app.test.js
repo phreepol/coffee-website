@@ -40,6 +40,15 @@ test('หน้าเว็บเปิดได้ และไฟล์ภา�
     assert.equal((await fetch(base + p)).status, 404, p);
 });
 
+test('ลูกค้าเลือกโต๊ะเองจากหน้าเว็บแล้วสั่งได้', async () => {
+  const { shopName, tables } = await (await call('GET', '/api/tables')).json();
+  assert.equal(shopName, 'T');
+  assert.deepEqual(tables.map((t) => t.no), [1, 2]);
+  const res = await call('POST', '/api/orders', { token: tables[1].token, items: [{ id: 1, qty: 1 }], requestId: 'pick-table-xxxxxxxxxxxx' });
+  const { id } = await res.json();
+  assert.equal(store.order(id).table, 2);
+});
+
 test('สั่ง → แนบสลิป → ยืนยัน → รายงาน', async () => {
   const id = await newOrder();
   const o = await (await call('GET', `/api/orders/${id}`)).json();

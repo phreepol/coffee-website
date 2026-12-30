@@ -107,6 +107,10 @@ header {
     transition: 0.3s;
 }
 
+.menu-order {
+    margin-top: 40px;           /* เว้นระยะจากการ์ดเมนู */
+}
+
 .btn:hover {
     background: #795548;        /* เอาเมาส์ชี้แล้วสีเข้มขึ้น */
 }
