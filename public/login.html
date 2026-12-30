@@ -10,9 +10,26 @@
 <body class="login">
     <main>
         <form class="card" id="form">
-            <h1>☕ สำหรับคนในร้าน</h1>
-            <label>รหัสผ่าน <input type="password" id="password" autocomplete="current-password" required autofocus></label>
-            <button class="btn">เข้าสู่ระบบ</button>
+            <!-- หน้าเดียว แยก 2 ฝั่ง -->
+            <div class="sides">
+                <button class="ghost dark" type="button" id="customer">🧋 ลูกค้า</button>
+                <button class="ghost dark" type="button" id="shop">🏪 ร้าน</button>
+            </div>
+            <h1 id="title"></h1>
+            <p class="hint" id="about"></p>
+            <p class="alert" id="info" hidden></p>
+            <div id="current" hidden>
+                <a class="btn" id="continue"></a>
+                <button class="ghost dark" type="button" id="logout">ออกจากระบบ</button>
+            </div>
+            <div id="fields">
+                <label>อีเมล <input type="email" id="email" autocomplete="username" maxlength="254" required></label>
+                <label>รหัสผ่าน <input type="password" id="password" autocomplete="current-password" maxlength="200" required></label>
+                <label id="againrow" hidden>รหัสผ่านอีกครั้ง <input type="password" id="again" autocomplete="new-password" maxlength="200"></label>
+                <button class="btn" id="submit"></button>
+                <button class="ghost dark" type="button" id="switch"></button>
+            </div>
+            <a class="ghost dark" id="guest">สั่งเลยโดยไม่สมัครสมาชิก</a>
         </form>
     </main>
     <div id="toast" role="alert" hidden></div>

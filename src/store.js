@@ -1,6 +1,7 @@
 // ฐานข้อมูลและกติกาทั้งหมดของออร์เดอร์
 import { DatabaseSync } from 'node:sqlite';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
+import { promisify } from 'node:util';
 
 export class AppError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -17,6 +18,30 @@ const ACTIONS = {
   ready: ['making', 'ready'],
   serve: ['ready', 'served'],
 };
+
+// เก็บรหัสผ่านเป็น scrypt hash เท่านั้น
+const scrypt = (password, salt) => promisify(scryptCb)(password, salt, 32, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
+async function hashPassword(password) {
+  const salt = randomBytes(16);
+  return `${salt.toString('hex')}:${(await scrypt(password, salt)).toString('hex')}`;
+}
+async function checkPassword(password, stored) {
+  const [salt, hash] = stored.split(':').map((s) => Buffer.from(s, 'hex'));
+  return timingSafeEqual(await scrypt(password, salt), hash);
+}
+// ใช้เทียบเมื่อไม่มีบัญชี เพื่อให้ใช้เวลาเท่ากัน เดาไม่ได้ว่ามีอีเมลนี้หรือไม่
+const DUMMY_HASH = `${'00'.repeat(16)}:${'00'.repeat(32)}`;
+
+const cleanEmail = (value) => typeof value === 'string' ? value.trim().toLowerCase() : '';
+function newEmail(value) {
+  const email = cleanEmail(value);
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new AppError(400, 'อีเมลไม่ถูกต้อง');
+  return email;
+}
+function newPassword(value) {
+  if (typeof value !== 'string' || value.length < 8 || value.length > 200) throw new AppError(400, 'รหัสผ่านต้องยาว 8 ถึง 200 ตัวอักษร');
+  return value;
+}
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
@@ -48,6 +73,11 @@ CREATE TABLE IF NOT EXISTS order_items (
   qty INTEGER NOT NULL, note TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS items_order ON order_items (order_id);
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, password TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('owner', 'staff', 'member'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_owner ON users (role) WHERE role = 'owner';
 `;
 
 const SEED = [
@@ -96,6 +126,10 @@ export function openStore(file) {
   const get = (sql, ...p) => db.prepare(sql).get(...p);
   const run = (sql, ...p) => db.prepare(sql).run(...p);
 
+  // ฐานข้อมูลรุ่นก่อนยังไม่มีคอลัมน์สมาชิก
+  if (!all('PRAGMA table_info(orders)').some((c) => c.name === 'member_id')) db.exec('ALTER TABLE orders ADD COLUMN member_id TEXT');
+  db.exec('CREATE INDEX IF NOT EXISTS orders_member ON orders (member_id)');
+
   function transaction(fn) {
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -116,6 +150,33 @@ export function openStore(file) {
 
   const store = {
     close: () => db.close(),
+
+    hasOwner: () => !!get("SELECT 1 FROM users WHERE role = 'owner'"),
+    user: (id) => get('SELECT id, email, role FROM users WHERE id = ?', id),
+    staffUsers: () => all("SELECT id, email FROM users WHERE role = 'staff' ORDER BY email"),
+    async createUser(role, input) {
+      const email = newEmail(input.email);
+      const hash = await hashPassword(newPassword(input.password));
+      const id = randomId();
+      // UNIQUE ในฐานข้อมูลกันอีเมลซ้ำและเจ้าของซ้ำ แม้ส่งคำขอพร้อมกัน
+      if (!run('INSERT OR IGNORE INTO users (id, email, password, role) VALUES (?, ?, ?, ?)', id, email, hash, role).changes)
+        throw new AppError(409, role === 'owner' ? 'มีบัญชีเจ้าของร้านแล้ว' : 'อีเมลนี้มีบัญชีแล้ว');
+      return id;
+    },
+    // คืนเลขบัญชีเมื่ออีเมลและรหัสผ่านถูกต้อง
+    async verifyUser(email, password) {
+      const u = get('SELECT id, password FROM users WHERE email = ?', cleanEmail(email));
+      const given = typeof password === 'string' && password.length <= 200 ? password : '';
+      const ok = await checkPassword(given, u?.password ?? DUMMY_HASH);
+      return u && ok ? u.id : null;
+    },
+    async setPassword(id, password) {
+      run('UPDATE users SET password = ? WHERE id = ?', await hashPassword(newPassword(password)), id);
+    },
+    removeStaff(id) {
+      if (!run("DELETE FROM users WHERE id = ? AND role = 'staff'", id).changes) throw new AppError(404, 'ไม่พบบัญชีนี้');
+    },
+    removeOwner: () => run("DELETE FROM users WHERE role = 'owner'").changes,
 
     // ให้มีโต๊ะ 1..count โดยไม่เปลี่ยน token เดิม (QR ที่พิมพ์ไปแล้วยังใช้ได้)
     syncTables(count) {
@@ -139,7 +200,8 @@ export function openStore(file) {
     },
 
     // สร้างออร์เดอร์ ราคามาจากฐานข้อมูลเท่านั้น; requestId ซ้ำ = คำขอเดิม
-    createOrder({ token, items, requestId }, now = Date.now()) {
+    // memberId มาจาก session เท่านั้น; null = ลูกค้าที่ไม่ได้เป็นสมาชิก
+    createOrder({ token, items, requestId, memberId = null }, now = Date.now()) {
       const tableNo = store.tableByToken(token);
       if (!tableNo) throw new AppError(404, 'ไม่พบโต๊ะนี้ กรุณาสแกน QR ที่โต๊ะอีกครั้ง');
       if (typeof requestId !== 'string' || !/^[\w-]{16,64}$/.test(requestId)) throw new AppError(400, 'คำขอไม่ถูกต้อง');
@@ -156,12 +218,15 @@ export function openStore(file) {
         const total = lines.reduce((sum, l) => sum + l.price * l.qty, 0);
         const publicId = randomId();
         const { lastInsertRowid } = run(
-          `INSERT INTO orders (public_id, request_id, table_no, status, total, created_at) VALUES (?, ?, ?, 'awaiting_payment', ?, ?)`,
-          publicId, requestId, tableNo, total, now);
+          `INSERT INTO orders (public_id, request_id, table_no, status, total, created_at, member_id) VALUES (?, ?, ?, 'awaiting_payment', ?, ?, ?)`,
+          publicId, requestId, tableNo, total, now, memberId);
         for (const l of lines) run('INSERT INTO order_items (order_id, menu_id, name, price, qty, note) VALUES (?, ?, ?, ?, ?, ?)', lastInsertRowid, l.id, l.name, l.price, l.qty, l.note);
         return publicId;
       });
     },
+
+    memberOrders: (memberId) => all('SELECT id, public_id, table_no, status, total, created_at FROM orders WHERE member_id = ? ORDER BY id DESC LIMIT 50', memberId)
+      .map((o) => ({ id: o.public_id, no: o.id, table: o.table_no, status: o.status, total: o.total, createdAt: o.created_at, items: itemsOf(o.id) })),
 
     order(publicId) {
       const o = get('SELECT id, table_no, status, total, reject_reason FROM orders WHERE public_id = ?', publicId);

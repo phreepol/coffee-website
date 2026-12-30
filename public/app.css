@@ -85,6 +85,11 @@ label:has(+ input[type=file]:focus-visible) { outline: 3px solid #d7a86e; }
 .login main { min-height: 100vh; display: grid; place-items: center; padding: 16px; }
 .login form { width: min(360px, 100%); }
 
+.sides { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.sides button { padding: 12px 6px; font-size: 16px; font-weight: bold; }
+.login a.ghost, .login a.btn { text-align: center; text-decoration: none; }
+#fields, #current { display: grid; gap: 14px; }
+
 /* บาริสต้า */
 .board { display: grid; grid-template-columns: repeat(4, minmax(230px, 1fr)); gap: 16px; padding: 16px; overflow-x: auto; }
 .board section { display: grid; gap: 12px; align-content: start; }
@@ -121,7 +126,7 @@ td .items { margin: 0; }
     .board { grid-template-columns: 1fr; }
 }
 @media print {
-    .bar, #report, #menu, #tables > :not(.qrs) { display: none !important; }
+    .bar, #report, #menu, #accounts, #tables > :not(.qrs) { display: none !important; }
     .qrs { grid-template-columns: repeat(3, 1fr); }
     .qrs .card { break-inside: avoid; border: 1px solid #999; box-shadow: none; }
 }

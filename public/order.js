@@ -52,6 +52,14 @@ $('submit').onclick = (e) => busy(e.currentTarget, async () => {
 // กดย้อนกลับมา: เริ่มรายการใหม่ ไม่ให้ตะกร้าเดิมค้าง
 addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
 
+// สมาชิกดูออร์เดอร์ย้อนหลังได้; ไม่เป็นสมาชิกก็สั่งได้
+api('GET', '/api/me').then(({ user }) => {
+  if (user && user.role !== 'member') return;
+  $('account').textContent = user ? 'ออร์เดอร์ของฉัน' : 'สมัคร / เข้าสู่ระบบ';
+  $('account').href = user ? '/member' : `/login${token ? `?t=${encodeURIComponent(token)}` : ''}`;
+  $('account').hidden = false;
+}).catch(() => {});
+
 // ไม่ได้สแกน QR: ให้เลือกโต๊ะก่อน
 async function pickTable() {
   const { shopName, tables } = await api('GET', '/api/tables');

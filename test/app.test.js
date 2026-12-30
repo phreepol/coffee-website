@@ -1,6 +1,7 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { openStore } from '../src/store.js';
@@ -14,27 +15,39 @@ const call = (method, url, body, headers = {}) => fetch(base + url, {
   headers: { ...H, ...(body && !Buffer.isBuffer(body) ? { 'Content-Type': 'application/json' } : {}), ...headers },
   body: body && !Buffer.isBuffer(body) ? JSON.stringify(body) : body,
 });
-const login = async (password) => (await call('POST', '/api/login', { password })).headers.get('set-cookie').split(';')[0];
+const login = async (who, password = `${who}-pass`) => (await call('POST', '/api/login', { email: `${who}@shop.test`, password })).headers.get('set-cookie').split(';')[0];
 let n = 0;
 const newOrder = async () => (await (await call('POST', '/api/orders',
   { token, items: [{ id: 1, qty: 1 }], requestId: `req-${++n}-xxxxxxxxxxxxxxxx` })).json()).id;
+
+// ส่ง Host ปลอมแบบ DNS rebinding (fetch ตั้ง Host เองไม่ได้)
+const setupVia = (host) => new Promise((ok, fail) => {
+  const req = http.request(base + '/api/setup', { method: 'POST', headers: { ...H, Host: host } }, (res) => { res.resume(); ok(res.statusCode); });
+  req.on('error', fail);
+  req.end(JSON.stringify({ email: 'x@evil.test', password: 'evil-pass' }));
+});
 
 before(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coffee-'));
   store = openStore(':memory:');
   store.syncTables(2);
   token = store.tables()[0].token;
-  const config = { shopName: 'T', promptpayId: '0812345678', promptpayName: 'ร้าน', staffPassword: 'staff-pass', ownerPassword: 'owner-pass' };
+  const config = { shopName: 'T', promptpayId: '0812345678', promptpayName: 'ร้าน' };
   server = createApp({ store, config, slipsDir: dir, baseUrl: 'http://shop.test' });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
-  staff = await login('staff-pass');
-  owner = await login('owner-pass');
+  assert.deepEqual(await (await call('GET', '/api/setup')).json(), { needed: true, allowed: true });
+  assert.equal(await setupVia('evil.test'), 403);
+  const made = await call('POST', '/api/setup', { email: ' Owner@Shop.test ', password: 'owner-pass' });
+  assert.equal(made.status, 200);
+  owner = await login('owner');
+  assert.equal((await call('POST', '/api/owner/staff', { email: 'staff@shop.test', password: 'staff-pass', role: 'owner' }, { cookie: owner })).status, 200);
+  staff = await login('staff');
 });
 after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
 test('หน้าเว็บเปิดได้ และไฟล์ภายในไม่รั่ว', async () => {
-  for (const p of ['/', '/style.css', '/order', '/status', '/login', '/staff', '/owner', '/app.css'])
+  for (const p of ['/', '/style.css', '/order', '/status', '/login', '/member', '/staff', '/owner', '/app.css'])
     assert.equal((await fetch(base + p)).status, 200, p);
   for (const p of ['/config.json', '/data/coffee.db', '/server.js', '/..%2fconfig.json', '/%', '/package.json', '/constructor'])
     assert.equal((await fetch(base + p)).status, 404, p);
@@ -100,12 +113,69 @@ test('เมนู: ราคาและลิงก์รูปต้องถ
   assert.ok(t.tables[0].url.startsWith('http://shop.test/order?t='));
 });
 
+test('บัญชี: ตั้งเจ้าของซ้ำไม่ได้ และเฉพาะเจ้าของจัดการพนักงานได้', async () => {
+  assert.equal((await call('POST', '/api/setup', { email: 'b@shop.test', password: 'another-pass' })).status, 409);
+  const add = (body, cookie) => call('POST', '/api/owner/staff', body, cookie ? { cookie } : {});
+  const good = { email: 'bar@shop.test', password: 'bar-pass-1' };
+  assert.equal((await add(good)).status, 401);
+  assert.equal((await add(good, staff)).status, 403);
+  assert.equal((await call('POST', '/api/owner/password', { current: 'staff-pass', password: 'whatever1' }, { cookie: staff })).status, 403);
+  for (const bad of [{ email: 'nope' }, { email: null }, { password: 'short' }, { password: 12345678 }])
+    assert.equal((await add({ ...good, ...bad }, owner)).status, 400);
+  assert.equal((await add(good, owner)).status, 200);
+  assert.equal((await add({ ...good, email: 'BAR@shop.test' }, owner)).status, 409);
+  const list = await (await call('GET', '/api/owner/staff', null, { cookie: owner })).text();
+  assert.doesNotMatch(list, /pass/);
+  const bar = JSON.parse(list).staff.find((u) => u.email === good.email);
+  const c = await login('bar', 'bar-pass-1');
+  assert.equal((await call('GET', '/api/staff/orders', null, { cookie: c })).status, 200);
+  assert.equal((await call('DELETE', `/api/owner/staff/${bar.id}`, null, { cookie: staff })).status, 403);
+  assert.equal((await call('DELETE', `/api/owner/staff/${bar.id}`, null, { cookie: owner })).status, 200);
+  assert.equal((await call('GET', '/api/staff/orders', null, { cookie: c })).status, 401);
+  assert.equal((await call('DELETE', `/api/owner/staff/${bar.id}`, null, { cookie: owner })).status, 404);
+});
+
+test('สมาชิก: สมัครแล้วสั่งได้ เห็นเฉพาะออร์เดอร์ตัวเอง และเข้าหลังร้านไม่ได้', async () => {
+  const join = async (email) => {
+    const res = await call('POST', '/api/register', { email, password: 'member-pass', role: 'owner' });
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).role, 'member');
+    return res.headers.get('set-cookie').split(';')[0];
+  };
+  const a = await join('a@mail.test'), b = await join('b@mail.test');
+  assert.equal((await call('POST', '/api/register', { email: 'A@mail.test', password: 'member-pass' })).status, 409);
+  assert.equal((await call('POST', '/api/register', { email: 'c@mail.test', password: 'short' })).status, 400);
+  const other = store.staffUsers()[0].id;
+  const res = await call('POST', '/api/orders', { token, items: [{ id: 1, qty: 2 }], requestId: 'member-order-xxxxxxxx', memberId: other }, { cookie: a });
+  const { id } = await res.json();
+  const mine = async (cookie) => (await (await call('GET', '/api/member/orders', null, { cookie })).json()).orders;
+  assert.deepEqual((await mine(a)).map((o) => [o.id, o.total]), [[id, 120]]);
+  assert.deepEqual(await mine(b), []);
+  assert.equal((await call('GET', '/api/member/orders')).status, 401);
+  for (const p of ['/api/staff/orders', '/api/staff/orders/1/slip', '/api/owner/menu', '/api/owner/staff'])
+    assert.equal((await call('GET', p, null, { cookie: a })).status, 403, p);
+  assert.equal((await call('POST', '/api/staff/orders/1/confirm', {}, { cookie: a })).status, 403);
+  assert.equal((await (await call('GET', '/api/owner/staff', null, { cookie: owner })).text()).includes('mail.test'), false);
+});
+
+test('เปลี่ยนรหัสเจ้าของ: ต้องรู้รหัสเดิม และ session เก่าใช้ไม่ได้', async () => {
+  const change = (current, password) => call('POST', '/api/owner/password', { current, password }, { cookie: owner });
+  assert.equal((await change('wrong-pass', 'new-owner-pass')).status, 400);
+  const res = await change('owner-pass', 'new-owner-pass');
+  assert.equal(res.status, 200);
+  assert.equal((await call('GET', '/api/owner/menu', null, { cookie: owner })).status, 401);
+  owner = res.headers.get('set-cookie').split(';')[0];
+  assert.equal((await call('GET', '/api/owner/menu', null, { cookie: owner })).status, 200);
+  assert.equal((await call('POST', '/api/login', { email: 'owner@shop.test', password: 'owner-pass' })).status, 401);
+  await login('owner', 'new-owner-pass');
+});
+
 test('ออกจากระบบแล้ว session ใช้ไม่ได้ และล็อกอินผิดซ้ำถูกจำกัด', async () => {
-  const c = await login('staff-pass');
+  const c = await login('staff');
   await call('POST', '/api/logout', {}, { cookie: c });
   assert.equal((await call('GET', '/api/staff/orders', null, { cookie: c })).status, 401);
   const codes = [];
-  for (let i = 0; i < 11; i++) codes.push((await call('POST', '/api/login', { password: 'nope' })).status);
+  for (let i = 0; i < 11; i++) codes.push((await call('POST', '/api/login', { email: 'staff@shop.test', password: 'nope' })).status);
   assert.equal(codes[0], 401);
   assert.equal(codes.at(-1), 429);
 });

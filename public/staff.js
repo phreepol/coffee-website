@@ -85,7 +85,7 @@ async function loop() {
     await refresh();
     $('offline').hidden = true;
   } catch (err) {
-    if (err.status === 401) return goLogin();
+    if ([401, 403].includes(err.status)) return goLogin();
     $('offline').hidden = false;
   }
   setTimeout(loop, 3000);

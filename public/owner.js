@@ -7,8 +7,8 @@ let latest = null;
 
 bindLogout();
 const fail = (err) => err.status === 401 ? goLogin() : err.status === 403 ? (location.href = '/staff') : toast(err.message);
-const view = { report: h('section', { id: 'report' }), menu: h('section', { id: 'menu' }), tables: h('section', { id: 'tables' }) };
-$('main').append(view.report, view.menu, view.tables);
+const view = { report: h('section', { id: 'report' }), menu: h('section', { id: 'menu' }), tables: h('section', { id: 'tables' }), accounts: h('section', { id: 'accounts' }) };
+$('main').append(view.report, view.menu, view.tables, view.accounts);
 
 /* ---------- รายงาน ---------- */
 const utc = (date) => new Date(date + 'T00:00:00Z');
@@ -185,6 +185,34 @@ async function loadTables() {
       h('a', { href: t.url, target: '_blank' }, 'สแกนเพื่อสั่งกาแฟ')))));
 }
 
+/* ---------- บัญชี ---------- */
+function accountForm(title, fields, label, submit) {
+  const inputs = fields.map(([text, props]) => h('input', { required: true, ...props, ariaLabel: text, placeholder: text }));
+  const save = h('button', { className: 'btn' }, label);
+  const form = h('form', { className: 'card' }, h('h3', {}, title), inputs, save);
+  form.onsubmit = (e) => { e.preventDefault(); busy(save, () => submit(...inputs.map((i) => i.value))); };
+  return form;
+}
+const newPass = { type: 'password', minLength: 8, maxLength: 200, autocomplete: 'new-password' };
+
+async function loadAccounts() {
+  const { me, staff } = await api('GET', '/api/owner/staff');
+  const remove = (u) => (e) => {
+    if (!confirm(`ลบบัญชี ${u.email}? คนนี้จะเข้าระบบไม่ได้ทันที`)) return;
+    busy(e.currentTarget, async () => { await api('DELETE', `/api/owner/staff/${u.id}`); await loadAccounts(); });
+  };
+  view.accounts.replaceChildren(
+    h('h1', {}, 'บัญชี'),
+    h('div', { className: 'card' }, h('h3', {}, 'คนชงกาแฟ / พนักงาน'), staff.length
+      ? table(['อีเมล', ''], staff.map((u) => [u.email, h('button', { className: 'ghost dark', ariaLabel: `ลบ ${u.email}`, onclick: remove(u) }, 'ลบ')]))
+      : h('p', { className: 'hint' }, 'ยังไม่มีบัญชีพนักงาน')),
+    accountForm('เพิ่มพนักงาน', [['อีเมลพนักงาน', { type: 'email', maxLength: 254, autocomplete: 'off' }], ['รหัสผ่าน (อย่างน้อย 8 ตัว)', newPass]], 'เพิ่มพนักงาน',
+      async (email, password) => { await api('POST', '/api/owner/staff', { email, password }); await loadAccounts(); }),
+    accountForm(`เปลี่ยนรหัสผ่านของฉัน (${me})`, [['รหัสผ่านเดิม', { type: 'password', maxLength: 200, autocomplete: 'current-password' }], ['รหัสผ่านใหม่ (อย่างน้อย 8 ตัว)', newPass]], 'เปลี่ยนรหัสผ่าน',
+      async (current, password) => { await api('POST', '/api/owner/password', { current, password }); await loadAccounts(); alert('เปลี่ยนรหัสผ่านแล้ว'); }));
+}
+
+loadAccounts().catch(fail);
 loadReport();
 loadMenu().catch(fail);
 loadTables().catch(fail);

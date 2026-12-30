@@ -2,7 +2,7 @@
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import QRCode from 'qrcode';
 import { AppError } from './store.js';
 import { promptpayPayload } from './promptpay.js';
@@ -11,6 +11,8 @@ const ROOT = path.join(import.meta.dirname, '..');
 const MAX_JSON = 64 * 1024;
 const MAX_SLIP = 5 * 1024 * 1024;
 const SESSION_MS = 12 * 3600_000;
+// สิทธิ์ที่แต่ละส่วนต้องการ -> บัญชีที่เข้าได้
+const ALLOWED = { owner: ['owner'], staff: ['owner', 'staff'], member: ['member'] };
 
 // เฉพาะไฟล์ในรายการนี้เท่านั้นที่เปิดจากภายนอกได้
 const HTML = 'text/html; charset=utf-8', CSS = 'text/css; charset=utf-8', JS = 'text/javascript; charset=utf-8';
@@ -21,7 +23,7 @@ const FILES = new Map([
   ['/app.css', ['public/app.css', CSS]],
   ['/common.js', ['public/common.js', JS]],
   ['/home.js', ['public/home.js', JS]],
-  ...['order', 'status', 'login', 'staff', 'owner'].flatMap((p) => [
+  ...['order', 'status', 'login', 'member', 'staff', 'owner'].flatMap((p) => [
     [`/${p}`, [`public/${p}.html`, HTML]],
     [`/${p}.js`, [`public/${p}.js`, JS]],
   ]),
@@ -88,21 +90,29 @@ function limiter(max, windowMs) {
   };
 }
 
-const samePassword = (a, b) => {
-  const digest = (s) => createHash('sha256').update(s).digest();
-  return timingSafeEqual(digest(a), digest(b));
-};
+// ตั้งบัญชีเจ้าของได้เฉพาะจากเครื่องที่รันระบบ; ตรวจ Host ด้วยเพื่อกันเว็บอื่นชี้โดเมนมาที่เครื่องนี้ (DNS rebinding)
+const isLocal = (req) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)
+  && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host ?? '');
 
 export function createApp({ store, config, slipsDir, baseUrl }) {
-  const sessions = new Map(); // token -> { role, until }
-  const loginLimit = limiter(10, 15 * 60_000);
+  const sessions = new Map(); // token -> { userId, until }
+  const loginLimit = limiter(10, 15 * 60_000); // ต่อเครื่อง
+  const accountLimit = limiter(30, 15 * 60_000); // ต่อบัญชี
+  const registerLimit = limiter(10, 60 * 60_000);
   const orderLimit = limiter(60, 10 * 60_000);
   const qrOptions = { margin: 2, width: 480 };
 
   const sessionToken = (req) => /(?:^|;\s*)session=([\w-]+)/.exec(req.headers.cookie ?? '')?.[1];
-  function role(req) {
+  // อ่านบัญชีจากฐานข้อมูลทุกครั้ง บัญชีที่ถูกลบจึงใช้ต่อไม่ได้ทันที
+  function user(req) {
     const s = sessions.get(sessionToken(req));
-    return s && s.until > Date.now() ? s.role : null;
+    return s && s.until > Date.now() ? store.user(s.userId) : undefined;
+  }
+  function startSession(userId) {
+    for (const [key, s] of sessions) if (s.until <= Date.now()) sessions.delete(key);
+    const token = randomBytes(32).toString('base64url');
+    sessions.set(token, { userId, until: Date.now() + SESSION_MS });
+    return { $headers: cookie(token, SESSION_MS / 1000), role: store.user(userId).role };
   }
   const cookie = (value, maxAge) => ({ 'Set-Cookie': `session=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}` });
 
@@ -120,7 +130,8 @@ export function createApp({ store, config, slipsDir, baseUrl }) {
       const { token, items, requestId } = await readJson(req);
       const ip = req.socket.remoteAddress;
       orderLimit.check(ip);
-      const id = store.createOrder({ token, items, requestId });
+      const who = user(req);
+      const id = store.createOrder({ token, items, requestId, memberId: who?.role === 'member' ? who.id : null });
       orderLimit.hit(ip);
       return { id };
     }],
@@ -149,28 +160,49 @@ export function createApp({ store, config, slipsDir, baseUrl }) {
       return { ok: true };
     }],
 
-    ['POST', /^\/api\/login$/, null, async (req) => {
-      const { password } = await readJson(req);
+    ['GET', /^\/api\/me$/, null, (req) => {
+      const who = user(req);
+      return { user: who ? { email: who.email, role: who.role } : null };
+    }],
+    ['GET', /^\/api\/member\/orders$/, 'member', (req) => {
+      const { id, email } = user(req);
+      return { email, orders: store.memberOrders(id) };
+    }],
+    ['POST', /^\/api\/register$/, null, async (req) => {
+      const { email, password } = await readJson(req);
       const ip = req.socket.remoteAddress;
+      registerLimit.check(ip);
+      registerLimit.hit(ip);
+      return startSession(await store.createUser('member', { email, password }));
+    }],
+    ['GET', /^\/api\/setup$/, null, (req) => ({ needed: !store.hasOwner(), allowed: isLocal(req) })],
+    ['POST', /^\/api\/setup$/, null, async (req) => {
+      if (!isLocal(req)) throw new AppError(403, 'ตั้งบัญชีเจ้าของได้เฉพาะที่คอมพิวเตอร์ที่รันระบบ');
+      if (store.hasOwner()) throw new AppError(409, 'มีบัญชีเจ้าของร้านแล้ว');
+      const { email, password } = await readJson(req);
+      return startSession(await store.createUser('owner', { email, password }));
+    }],
+    ['POST', /^\/api\/login$/, null, async (req) => {
+      const { email, password } = await readJson(req);
+      const ip = req.socket.remoteAddress;
+      const account = String(email).trim().toLowerCase().slice(0, 254);
       loginLimit.check(ip);
-      const given = typeof password === 'string' ? password : '';
-      const found = samePassword(given, config.ownerPassword) ? 'owner' : samePassword(given, config.staffPassword) ? 'staff' : null;
-      if (!found) {
-        loginLimit.hit(ip);
-        throw new AppError(401, 'รหัสผ่านไม่ถูกต้อง');
-      }
+      accountLimit.check(account);
+      // นับก่อนตรวจรหัส กันการยิงพร้อมกันหลายคำขอ
+      loginLimit.hit(ip);
+      accountLimit.hit(account);
+      const id = await store.verifyUser(email, password);
+      if (!id) throw new AppError(401, 'อีเมลหรือรหัสผ่านไม่ถูกต้อง');
       loginLimit.clear(ip);
-      for (const [key, s] of sessions) if (s.until <= Date.now()) sessions.delete(key);
-      const token = randomBytes(32).toString('base64url');
-      sessions.set(token, { role: found, until: Date.now() + SESSION_MS });
-      return { $headers: cookie(token, SESSION_MS / 1000), role: found };
+      accountLimit.clear(account);
+      return startSession(id);
     }],
     ['POST', /^\/api\/logout$/, null, (req) => {
       sessions.delete(sessionToken(req));
       return { $headers: cookie('', 0), ok: true };
     }],
 
-    ['GET', /^\/api\/staff\/orders$/, 'staff', (req) => ({ role: role(req), orders: store.board() })],
+    ['GET', /^\/api\/staff\/orders$/, 'staff', (req) => ({ role: user(req).role, orders: store.board() })],
     ['GET', /^\/api\/staff\/orders\/(\d+)\/slip$/, 'staff', async (_, [id]) => {
       const file = store.slip(Number(id));
       return { $file: await fs.readFile(path.join(slipsDir, file)), type: SLIP_TYPES[path.extname(file).slice(1)] };
@@ -185,6 +217,25 @@ export function createApp({ store, config, slipsDir, baseUrl }) {
     ['GET', /^\/api\/owner\/menu$/, 'owner', () => ({ menu: store.menu(true) })],
     ['POST', /^\/api\/owner\/menu$/, 'owner', async (req) => { store.saveMenu(null, await readJson(req)); return { ok: true }; }],
     ['PUT', /^\/api\/owner\/menu\/(\d+)$/, 'owner', async (req, [id]) => { store.saveMenu(Number(id), await readJson(req)); return { ok: true }; }],
+    ['GET', /^\/api\/owner\/staff$/, 'owner', (req) => ({ me: user(req).email, staff: store.staffUsers() })],
+    ['POST', /^\/api\/owner\/staff$/, 'owner', async (req) => {
+      const { email, password } = await readJson(req);
+      await store.createUser('staff', { email, password });
+      return { ok: true };
+    }],
+    ['DELETE', /^\/api\/owner\/staff\/([\w-]+)$/, 'owner', (_, [id]) => { store.removeStaff(id); return { ok: true }; }],
+    ['POST', /^\/api\/owner\/password$/, 'owner', async (req) => {
+      const { id, email } = user(req);
+      const { current, password } = await readJson(req);
+      accountLimit.check(id);
+      accountLimit.hit(id);
+      if (await store.verifyUser(email, current) !== id) throw new AppError(400, 'รหัสผ่านเดิมไม่ถูกต้อง');
+      await store.setPassword(id, password);
+      accountLimit.clear(id);
+      // เครื่องอื่นที่ล็อกอินไว้ต้องเข้าใหม่
+      for (const [key, s] of sessions) if (s.userId === id) sessions.delete(key);
+      return startSession(id);
+    }],
     ['GET', /^\/api\/owner\/tables$/, 'owner', async () => ({
       shopName: config.shopName,
       demo: !config.promptpayId,
@@ -215,9 +266,9 @@ export function createApp({ store, config, slipsDir, baseUrl }) {
         // เว็บอื่นใส่ header นี้ข้ามโดเมนไม่ได้ จึงกัน CSRF
         if (method !== 'GET' && req.headers['x-coffee'] !== '1') throw new AppError(403, 'คำขอไม่ได้รับอนุญาต');
         if (need) {
-          const who = role(req);
+          const who = user(req)?.role;
           if (!who) throw new AppError(401, 'กรุณาเข้าสู่ระบบ');
-          if (need === 'owner' && who !== 'owner') throw new AppError(403, 'เฉพาะเจ้าของร้าน');
+          if (!ALLOWED[need].includes(who)) throw new AppError(403, 'บัญชีนี้ไม่มีสิทธิ์เข้าส่วนนี้');
         }
         const { $headers, $file, ...body } = await fn(req, match.slice(1), url.searchParams);
         return $file ? send(200, body.type, $file) : json(200, body, $headers);

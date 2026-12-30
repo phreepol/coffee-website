@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { openStore } from '../src/store.js';
 import { promptpayPayload } from '../src/promptpay.js';
 
@@ -101,4 +105,21 @@ test('รายงาน: นับเฉพาะที่จ่ายแล้
   assert.equal(s.report('day', '2020-01-01').summary.revenue, 0);
   for (const bad of ['2026-02-30', 'x', '', undefined]) assert.throws(() => s.report('day', bad), { status: 400 });
   assert.throws(() => s.report('week', '2026-04-01'), { status: 400 });
+});
+
+test('เปิดฐานข้อมูลรุ่นก่อนที่ยังไม่มีสมาชิกได้ ข้อมูลเดิมไม่หาย', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coffee-old-'));
+  const file = path.join(dir, 'coffee.db');
+  let s = openStore(file);
+  s.syncTables(1);
+  const id = place(s, s.tables()[0].token, [{ id: 1, qty: 1 }]);
+  s.close();
+  const old = new DatabaseSync(file);
+  old.exec('DROP INDEX orders_member; ALTER TABLE orders DROP COLUMN member_id; DROP TABLE users');
+  old.close();
+  s = openStore(file);
+  assert.equal(s.order(id).total, 60);
+  place(s, s.tables()[0].token, [{ id: 1, qty: 1 }]);
+  s.close();
+  fs.rmSync(dir, { recursive: true, force: true });
 });

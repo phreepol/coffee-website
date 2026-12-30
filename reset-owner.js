@@ -1,0 +1,8 @@
+// ลืมรหัสเจ้าของร้าน: npm run reset-owner แล้วเปิด /login บนเครื่องนี้เพื่อตั้งใหม่ (ข้อมูลขายไม่หาย)
+import path from 'node:path';
+import { openStore } from './src/store.js';
+
+const home = process.env.COFFEE_HOME ?? import.meta.dirname;
+const store = openStore(path.join(home, 'data', 'coffee.db'));
+console.log(store.removeOwner() ? 'ลบบัญชีเจ้าของแล้ว เปิด /login บนเครื่องนี้เพื่อตั้งอีเมลและรหัสผ่านใหม่' : 'ยังไม่มีบัญชีเจ้าของร้าน');
+store.close();

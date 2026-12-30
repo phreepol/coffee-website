@@ -45,7 +45,7 @@ export async function busy(button, fn) {
   } finally { button.disabled = false; }
 }
 
-export const goLogin = () => { location.href = '/login?next=' + (location.pathname === '/owner' ? 'owner' : 'staff'); };
+export const goLogin = () => { location.href = '/login?next=' + (location.pathname.slice(1)); };
 
 export function bindLogout() {
   $('logout').onclick = (e) => busy(e.currentTarget, async () => { await api('POST', '/api/logout'); goLogin(); });
