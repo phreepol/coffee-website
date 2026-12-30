@@ -1,6 +1,5 @@
 // ฐานข้อมูลและกติกาทั้งหมดของออร์เดอร์
-import { DatabaseSync } from 'node:sqlite';
-import { randomBytes, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 
 export class AppError extends Error {
@@ -44,8 +43,6 @@ function newPassword(value) {
 }
 
 const SCHEMA = `
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS tables (
   no INTEGER PRIMARY KEY, token TEXT NOT NULL UNIQUE, active INTEGER NOT NULL
 );
@@ -63,7 +60,8 @@ CREATE TABLE IF NOT EXISTS orders (
   slip TEXT,
   reject_reason TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
-  paid_at INTEGER
+  paid_at INTEGER,
+  member_id TEXT
 );
 CREATE INDEX IF NOT EXISTS orders_paid ON orders (paid_at);
 CREATE INDEX IF NOT EXISTS orders_status ON orders (status);
@@ -78,6 +76,9 @@ CREATE TABLE IF NOT EXISTS users (
   role TEXT NOT NULL CHECK (role IN ('owner', 'staff', 'member'))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS one_owner ON users (role) WHERE role = 'owner';
+CREATE TABLE IF NOT EXISTS slips (order_id INTEGER PRIMARY KEY REFERENCES orders (id), data BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id TEXT NOT NULL, until INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS limits (key TEXT PRIMARY KEY, count INTEGER NOT NULL, until INTEGER NOT NULL);
 `;
 
 const SEED = [
@@ -119,177 +120,210 @@ function periodRange(period, date) {
   throw new AppError(400, 'ช่วงรายงานไม่ถูกต้อง');
 }
 
-export function openStore(file) {
-  const db = new DatabaseSync(file);
-  db.exec(SCHEMA);
-  const all = (sql, ...p) => db.prepare(sql).all(...p);
-  const get = (sql, ...p) => db.prepare(sql).get(...p);
-  const run = (sql, ...p) => db.prepare(sql).run(...p);
+// ฐานข้อมูลเก็บแค่ hash ของ session ถ้าข้อมูลรั่วก็นำไปล็อกอินไม่ได้
+const hashToken = (token) => createHash('sha256').update(String(token)).digest('hex');
 
-  // ฐานข้อมูลรุ่นก่อนยังไม่มีคอลัมน์สมาชิก
-  if (!all('PRAGMA table_info(orders)').some((c) => c.name === 'member_id')) db.exec('ALTER TABLE orders ADD COLUMN member_id TEXT');
-  db.exec('CREATE INDEX IF NOT EXISTS orders_member ON orders (member_id)');
+// ใช้ฐานข้อมูลออนไลน์ถ้าตั้งค่าไว้ ไม่อย่างนั้นใช้ไฟล์ในเครื่อง
+export const databaseFor = (file, env = process.env) => env.TURSO_DATABASE_URL
+  ? { url: env.TURSO_DATABASE_URL, authToken: env.TURSO_AUTH_TOKEN }
+  : { url: file === ':memory:' ? file : `file:${file.replaceAll('\\', '/')}` };
 
-  function transaction(fn) {
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const result = fn();
-      db.exec('COMMIT');
-      return result;
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
-    }
+export async function openStore(where) {
+  const database = typeof where === 'string' ? databaseFor(where, {}) : where;
+  const local = /^(file:|:memory:)/.test(database.url);
+  // ฝั่งออนไลน์ใช้ตัวเชื่อมแบบ HTTP ล้วน ไม่ต้องมีไฟล์ native บน Vercel
+  const { createClient } = await import(local ? '@libsql/client' : '@libsql/client/web');
+  const db = createClient(database);
+  const rowsOf = ({ columns, rows }) => rows.map((r) => Object.fromEntries(columns.map((c, i) => [c, r[i]])));
+  const all = async (sql, ...args) => rowsOf(await db.execute({ sql, args }));
+  const get = async (sql, ...args) => (await all(sql, ...args))[0];
+  const run = async (sql, ...args) => (await db.execute({ sql, args })).rowsAffected;
+  // ทุกคำสั่งในชุดสำเร็จหรือล้มเหลวพร้อมกัน
+  const batch = (...statements) => db.batch(statements.map(([sql, ...args]) => ({ sql, args })), 'write');
+
+  if (local) await db.execute('PRAGMA journal_mode = WAL');
+  await batch(...SCHEMA.split(';').map((q) => q.trim()).filter(Boolean).map((q) => [q]));
+  // ฐานข้อมูลรุ่นก่อนยังไม่มีคอลัมน์สมาชิก (มีเฉพาะไฟล์ในเครื่อง)
+  if (local && !(await all('PRAGMA table_info(orders)')).some((c) => c.name === 'member_id')) await run('ALTER TABLE orders ADD COLUMN member_id TEXT');
+  await batch(
+    ['CREATE INDEX IF NOT EXISTS orders_member ON orders (member_id)'],
+    [`INSERT INTO menu (name, description, price, image, active)
+      SELECT column1, column2, column3, column4, 1 FROM (VALUES ${SEED.map(() => '(?, ?, ?, ?)').join(', ')})
+      WHERE NOT EXISTS (SELECT 1 FROM menu)`, ...SEED.flat()],
+  );
+
+  // เติมรายการเครื่องดื่มให้หลายออร์เดอร์ในคำสั่งเดียว
+  async function withItems(orders) {
+    const items = orders.length ? await all(`SELECT order_id, name, price, qty, note FROM order_items
+      WHERE order_id IN (SELECT value FROM json_each(?)) ORDER BY rowid`, JSON.stringify(orders.map((o) => o.no))) : [];
+    return orders.map((o) => ({ ...o, items: items.filter((i) => i.order_id === o.no).map(({ order_id, ...i }) => i) }));
   }
-
-  if (!get('SELECT 1 FROM menu LIMIT 1')) {
-    transaction(() => SEED.forEach((m) => run('INSERT INTO menu (name, description, price, image, active) VALUES (?, ?, ?, ?, 1)', ...m)));
-  }
-
-  const itemsOf = (orderId) => all('SELECT name, price, qty, note FROM order_items WHERE order_id = ? ORDER BY rowid', orderId);
 
   const store = {
     close: () => db.close(),
 
-    hasOwner: () => !!get("SELECT 1 FROM users WHERE role = 'owner'"),
-    user: (id) => get('SELECT id, email, role FROM users WHERE id = ?', id),
+    hasOwner: async () => !!await get("SELECT 1 FROM users WHERE role = 'owner'"),
     staffUsers: () => all("SELECT id, email FROM users WHERE role = 'staff' ORDER BY email"),
     async createUser(role, input) {
       const email = newEmail(input.email);
       const hash = await hashPassword(newPassword(input.password));
       const id = randomId();
       // UNIQUE ในฐานข้อมูลกันอีเมลซ้ำและเจ้าของซ้ำ แม้ส่งคำขอพร้อมกัน
-      if (!run('INSERT OR IGNORE INTO users (id, email, password, role) VALUES (?, ?, ?, ?)', id, email, hash, role).changes)
+      if (!await run('INSERT OR IGNORE INTO users (id, email, password, role) VALUES (?, ?, ?, ?)', id, email, hash, role))
         throw new AppError(409, role === 'owner' ? 'มีบัญชีเจ้าของร้านแล้ว' : 'อีเมลนี้มีบัญชีแล้ว');
       return id;
     },
     // คืนเลขบัญชีเมื่ออีเมลและรหัสผ่านถูกต้อง
     async verifyUser(email, password) {
-      const u = get('SELECT id, password FROM users WHERE email = ?', cleanEmail(email));
+      const u = await get('SELECT id, password FROM users WHERE email = ?', cleanEmail(email));
       const given = typeof password === 'string' && password.length <= 200 ? password : '';
       const ok = await checkPassword(given, u?.password ?? DUMMY_HASH);
       return u && ok ? u.id : null;
     },
     async setPassword(id, password) {
-      run('UPDATE users SET password = ? WHERE id = ?', await hashPassword(newPassword(password)), id);
+      await run('UPDATE users SET password = ? WHERE id = ?', await hashPassword(newPassword(password)), id);
     },
-    removeStaff(id) {
-      if (!run("DELETE FROM users WHERE id = ? AND role = 'staff'", id).changes) throw new AppError(404, 'ไม่พบบัญชีนี้');
+    async removeStaff(id) {
+      if (!await run("DELETE FROM users WHERE id = ? AND role = 'staff'", id)) throw new AppError(404, 'ไม่พบบัญชีนี้');
     },
-    removeOwner: () => run("DELETE FROM users WHERE role = 'owner'").changes,
+    removeOwner: () => run("DELETE FROM users WHERE role = 'owner'"),
+
+    // เก็บ session และตัวนับไว้ในฐานข้อมูล เพราะบน Vercel แต่ละคำขออาจไปคนละเครื่อง
+    async startSession(userId, ms, now = Date.now()) {
+      const token = randomBytes(32).toString('base64url');
+      await batch(
+        ['DELETE FROM sessions WHERE until <= ?', now],
+        ['DELETE FROM limits WHERE until <= ?', now],
+        ['INSERT INTO sessions (token, user_id, until) VALUES (?, ?, ?)', hashToken(token), userId, now + ms],
+      );
+      return { token, role: (await get('SELECT role FROM users WHERE id = ?', userId)).role };
+    },
+    // อ่านบัญชีจากฐานข้อมูลทุกครั้ง บัญชีที่ถูกลบจึงใช้ต่อไม่ได้ทันที
+    sessionUser: async (token) => token ? get(`SELECT u.id, u.email, u.role FROM sessions s JOIN users u ON u.id = s.user_id
+      WHERE s.token = ? AND s.until > ?`, hashToken(token), Date.now()) : undefined,
+    endSession: (token) => run('DELETE FROM sessions WHERE token = ?', hashToken(token)),
+    endSessionsOf: (userId) => run('DELETE FROM sessions WHERE user_id = ?', userId),
+
+    // นับหนึ่งครั้งแล้วคืนจำนวนในช่วงเวลานี้ (คำสั่งเดียว จึงนับไม่พลาดแม้ยิงพร้อมกัน)
+    hit: async (key, windowMs, now = Date.now()) => (await get(`INSERT INTO limits (key, count, until) VALUES (?, 1, ?)
+      ON CONFLICT (key) DO UPDATE SET count = CASE WHEN until <= ? THEN 1 ELSE count + 1 END,
+        until = CASE WHEN until <= ? THEN excluded.until ELSE until END
+      RETURNING count`, key, now + windowMs, now, now)).count,
+    clearHits: (key) => run('DELETE FROM limits WHERE key = ?', key),
 
     // ให้มีโต๊ะ 1..count โดยไม่เปลี่ยน token เดิม (QR ที่พิมพ์ไปแล้วยังใช้ได้)
-    syncTables(count) {
-      transaction(() => {
-        run('UPDATE tables SET active = (no <= ?)', count);
-        for (let no = 1; no <= count; no++) run('INSERT OR IGNORE INTO tables (no, token, active) VALUES (?, ?, 1)', no, randomId());
-      });
-    },
+    syncTables: (count) => batch(
+      ['UPDATE tables SET active = (no <= ?)', count],
+      ...Array.from({ length: count }, (_, i) => ['INSERT OR IGNORE INTO tables (no, token, active) VALUES (?, ?, 1)', i + 1, randomId()]),
+    ),
     tables: () => all('SELECT no, token FROM tables WHERE active = 1 ORDER BY no'),
-    tableByToken: (token) => typeof token === 'string' ? get('SELECT no FROM tables WHERE token = ? AND active = 1', token)?.no : undefined,
+    tableByToken: async (token) => typeof token === 'string' ? (await get('SELECT no FROM tables WHERE token = ? AND active = 1', token))?.no : undefined,
 
-    menu: (includeInactive = false) =>
-      all(`SELECT id, name, description, price, image, active FROM menu ${includeInactive ? '' : 'WHERE active = 1'} ORDER BY id`)
+    menu: async (includeInactive = false) =>
+      (await all(`SELECT id, name, description, price, image, active FROM menu ${includeInactive ? '' : 'WHERE active = 1'} ORDER BY id`))
         .map((m) => ({ ...m, active: m.active === 1 })),
 
-    saveMenu(id, input) {
+    async saveMenu(id, input) {
       const values = cleanMenu(input);
-      if (id === null) return run('INSERT INTO menu (name, description, price, image, active) VALUES (?, ?, ?, ?, ?)', ...values);
-      const { changes } = run('UPDATE menu SET name = ?, description = ?, price = ?, image = ?, active = ? WHERE id = ?', ...values, id);
-      if (!changes) throw new AppError(404, 'ไม่พบเมนูนี้');
+      if (id === null) await run('INSERT INTO menu (name, description, price, image, active) VALUES (?, ?, ?, ?, ?)', ...values);
+      else if (!await run('UPDATE menu SET name = ?, description = ?, price = ?, image = ?, active = ? WHERE id = ?', ...values, id))
+        throw new AppError(404, 'ไม่พบเมนูนี้');
     },
 
     // สร้างออร์เดอร์ ราคามาจากฐานข้อมูลเท่านั้น; requestId ซ้ำ = คำขอเดิม
     // memberId มาจาก session เท่านั้น; null = ลูกค้าที่ไม่ได้เป็นสมาชิก
-    createOrder({ token, items, requestId, memberId = null }, now = Date.now()) {
-      const tableNo = store.tableByToken(token);
+    async createOrder({ token, items, requestId, memberId = null }, now = Date.now()) {
+      const tableNo = await store.tableByToken(token);
       if (!tableNo) throw new AppError(404, 'ไม่พบโต๊ะนี้ กรุณาสแกน QR ที่โต๊ะอีกครั้ง');
       if (typeof requestId !== 'string' || !/^[\w-]{16,64}$/.test(requestId)) throw new AppError(400, 'คำขอไม่ถูกต้อง');
       if (!Array.isArray(items) || items.length < 1 || items.length > 50) throw new AppError(400, 'กรุณาเลือกเมนูอย่างน้อย 1 รายการ');
-      return transaction(() => {
-        const existing = get('SELECT public_id FROM orders WHERE request_id = ?', requestId);
-        if (existing) return existing.public_id;
-        const lines = items.map((item) => {
-          if (!isInt(item?.id, 1, Number.MAX_SAFE_INTEGER) || !isInt(item.qty, 1, 99)) throw new AppError(400, 'จำนวนต้องอยู่ระหว่าง 1 ถึง 99');
-          const m = get('SELECT id, name, price FROM menu WHERE id = ? AND active = 1', item.id);
-          if (!m) throw new AppError(409, 'มีเมนูที่ปิดขายแล้ว กรุณาโหลดหน้าใหม่แล้วเลือกอีกครั้ง');
-          return { ...m, qty: item.qty, note: text(item.note ?? '', 200, 'หมายเหตุ') };
-        });
-        const total = lines.reduce((sum, l) => sum + l.price * l.qty, 0);
-        const publicId = randomId();
-        const { lastInsertRowid } = run(
-          `INSERT INTO orders (public_id, request_id, table_no, status, total, created_at, member_id) VALUES (?, ?, ?, 'awaiting_payment', ?, ?, ?)`,
-          publicId, requestId, tableNo, total, now, memberId);
-        for (const l of lines) run('INSERT INTO order_items (order_id, menu_id, name, price, qty, note) VALUES (?, ?, ?, ?, ?, ?)', lastInsertRowid, l.id, l.name, l.price, l.qty, l.note);
-        return publicId;
+      const byRequest = async () => (await get('SELECT public_id FROM orders WHERE request_id = ?', requestId))?.public_id;
+      const existing = await byRequest();
+      if (existing) return existing;
+      const menu = new Map((await store.menu()).map((m) => [m.id, m]));
+      const lines = items.map((item) => {
+        if (!isInt(item?.id, 1, Number.MAX_SAFE_INTEGER) || !isInt(item.qty, 1, 99)) throw new AppError(400, 'จำนวนต้องอยู่ระหว่าง 1 ถึง 99');
+        const m = menu.get(item.id);
+        if (!m) throw new AppError(409, 'มีเมนูที่ปิดขายแล้ว กรุณาโหลดหน้าใหม่แล้วเลือกอีกครั้ง');
+        return { ...m, qty: item.qty, note: text(item.note ?? '', 200, 'หมายเหตุ') };
       });
+      const total = lines.reduce((sum, l) => sum + l.price * l.qty, 0);
+      const publicId = randomId();
+      // ถ้าคำขอเดียวกันมาพร้อมกัน ตัวที่สองถูก IGNORE และไม่มีออร์เดอร์ให้ใส่รายการ
+      await batch(
+        [`INSERT OR IGNORE INTO orders (public_id, request_id, table_no, status, total, created_at, member_id)
+          VALUES (?, ?, ?, 'awaiting_payment', ?, ?, ?)`, publicId, requestId, tableNo, total, now, memberId],
+        ...lines.map((l) => [`INSERT INTO order_items (order_id, menu_id, name, price, qty, note)
+          SELECT id, ?, ?, ?, ?, ? FROM orders WHERE public_id = ?`, l.id, l.name, l.price, l.qty, l.note, publicId]),
+      );
+      return byRequest();
     },
 
-    memberOrders: (memberId) => all('SELECT id, public_id, table_no, status, total, created_at FROM orders WHERE member_id = ? ORDER BY id DESC LIMIT 50', memberId)
-      .map((o) => ({ id: o.public_id, no: o.id, table: o.table_no, status: o.status, total: o.total, createdAt: o.created_at, items: itemsOf(o.id) })),
+    memberOrders: async (memberId) => withItems((await all('SELECT id, public_id, table_no, status, total, created_at FROM orders WHERE member_id = ? ORDER BY id DESC LIMIT 50', memberId))
+      .map((o) => ({ id: o.public_id, no: o.id, table: o.table_no, status: o.status, total: o.total, createdAt: o.created_at }))),
 
-    order(publicId) {
-      const o = get('SELECT id, table_no, status, total, reject_reason FROM orders WHERE public_id = ?', publicId);
+    async order(publicId) {
+      const o = await get('SELECT id, table_no, status, total, reject_reason FROM orders WHERE public_id = ?', publicId);
       if (!o) throw new AppError(404, 'ไม่พบออร์เดอร์นี้');
-      return { no: o.id, table: o.table_no, status: o.status, total: o.total, rejectReason: o.reject_reason, items: itemsOf(o.id) };
+      return (await withItems([{ no: o.id, table: o.table_no, status: o.status, total: o.total, rejectReason: o.reject_reason }]))[0];
     },
 
-    // คืนชื่อไฟล์สลิปเก่า (ถ้ามี) ให้ผู้เรียกลบทิ้ง
-    attachSlip(publicId, file) {
-      return transaction(() => {
-        const o = get('SELECT id, status, slip FROM orders WHERE public_id = ?', publicId);
-        if (!o) throw new AppError(404, 'ไม่พบออร์เดอร์นี้');
-        if (!['awaiting_payment', 'rejected'].includes(o.status)) throw new AppError(409, 'ออร์เดอร์นี้แนบสลิปแล้ว');
-        run(`UPDATE orders SET slip = ?, status = 'slip_review', reject_reason = '' WHERE id = ?`, file, o.id);
-        return o.slip;
-      });
+    // เก็บรูปสลิปในฐานข้อมูล รูปใหม่แทนรูปเดิม; kind คือ jpg, png หรือ webp
+    async attachSlip(publicId, kind, data) {
+      const open = "public_id = ? AND status IN ('awaiting_payment', 'rejected')";
+      const [, updated] = await batch(
+        [`INSERT OR REPLACE INTO slips (order_id, data) SELECT id, ? FROM orders WHERE ${open}`, data, publicId],
+        [`UPDATE orders SET slip = ?, status = 'slip_review', reject_reason = '' WHERE ${open}`, kind, publicId],
+      );
+      if (updated.rowsAffected) return;
+      await store.order(publicId); // ไม่มีออร์เดอร์ = 404
+      throw new AppError(409, 'ออร์เดอร์นี้แนบสลิปแล้ว');
     },
 
-    act(id, action, { reason = '' } = {}, now = Date.now()) {
+    async act(id, action, { reason = '' } = {}, now = Date.now()) {
       if (!Object.hasOwn(ACTIONS, action)) throw new AppError(404, 'ไม่พบคำสั่งนี้');
       const [from, to] = ACTIONS[action];
       const why = action === 'reject' ? text(reason, 200, 'เหตุผล') || 'สลิปไม่ถูกต้อง' : '';
       // ตรวจสถานะเดิมในคำสั่งเดียวกัน กันพนักงานสองเครื่องกดพร้อมกัน
-      const { changes } = run(
+      if (!await run(
         `UPDATE orders SET status = ?, reject_reason = ?, paid_at = CASE WHEN ? = 'queued' THEN ? ELSE paid_at END WHERE id = ? AND status = ?`,
-        to, why, to, now, id, from);
-      if (!changes) throw new AppError(409, 'ออร์เดอร์นี้ถูกอัปเดตไปแล้ว');
+        to, why, to, now, id, from)) throw new AppError(409, 'ออร์เดอร์นี้ถูกอัปเดตไปแล้ว');
     },
 
-    board: () => all(`SELECT id, table_no, status, total, created_at FROM orders
-      WHERE status IN ('slip_review', 'queued', 'making', 'ready') ORDER BY id`)
-      .map((o) => ({ no: o.id, table: o.table_no, status: o.status, total: o.total, createdAt: o.created_at, items: itemsOf(o.id) })),
+    board: async () => withItems((await all(`SELECT id, table_no, status, total, created_at FROM orders
+      WHERE status IN ('slip_review', 'queued', 'making', 'ready') ORDER BY id`))
+      .map((o) => ({ no: o.id, table: o.table_no, status: o.status, total: o.total, createdAt: o.created_at }))),
 
-    slip(id) {
-      const file = get('SELECT slip FROM orders WHERE id = ?', id)?.slip;
-      if (!file) throw new AppError(404, 'ไม่พบสลิป');
-      return file;
+    async slip(id) {
+      const s = await get('SELECT o.slip AS kind, s.data FROM orders o JOIN slips s ON s.order_id = o.id WHERE o.id = ?', id);
+      if (!s) throw new AppError(404, 'ไม่พบสลิป');
+      return { kind: s.kind, data: Buffer.from(s.data) };
     },
 
     // ยอดขายนับเฉพาะออร์เดอร์ที่ยืนยันเงินแล้ว ตามเวลาที่ยืนยัน
-    report(period, date) {
+    async report(period, date) {
       const { start, end, format, first, count } = periodRange(period, date);
-      const sales = get('SELECT COALESCE(SUM(total), 0) AS revenue, COUNT(*) AS orders FROM orders WHERE paid_at >= ? AND paid_at < ?', start, end);
-      const items = all(`SELECT i.name, SUM(i.qty) AS qty, SUM(i.qty * i.price) AS revenue
-        FROM order_items i JOIN orders o ON o.id = i.order_id
-        WHERE o.paid_at >= ? AND o.paid_at < ?
-        GROUP BY i.menu_id, i.name ORDER BY qty DESC, revenue DESC`, start, end);
-      const rows = new Map(all(`SELECT CAST(strftime(?, (paid_at + ${TZ}) / 1000, 'unixepoch') AS INTEGER) AS slot,
-          SUM(total) AS revenue, COUNT(*) AS orders
-        FROM orders WHERE paid_at >= ? AND paid_at < ? GROUP BY slot`, format, start, end).map((r) => [r.slot, r]));
-      const buckets = Array.from({ length: count }, (_, i) => {
-        const r = rows.get(first + i);
-        return { slot: first + i, revenue: r?.revenue ?? 0, orders: r?.orders ?? 0 };
-      });
+      const [sales, items, slots, paid] = await Promise.all([
+        get('SELECT COALESCE(SUM(total), 0) AS revenue, COUNT(*) AS orders FROM orders WHERE paid_at >= ? AND paid_at < ?', start, end),
+        all(`SELECT i.name, SUM(i.qty) AS qty, SUM(i.qty * i.price) AS revenue
+          FROM order_items i JOIN orders o ON o.id = i.order_id
+          WHERE o.paid_at >= ? AND o.paid_at < ?
+          GROUP BY i.menu_id, i.name ORDER BY qty DESC, revenue DESC`, start, end),
+        all(`SELECT CAST(strftime(?, (paid_at + ${TZ}) / 1000, 'unixepoch') AS INTEGER) AS slot,
+            SUM(total) AS revenue, COUNT(*) AS orders
+          FROM orders WHERE paid_at >= ? AND paid_at < ? GROUP BY slot`, format, start, end),
+        period === 'day' ? all('SELECT id, table_no, total, paid_at FROM orders WHERE paid_at >= ? AND paid_at < ? ORDER BY paid_at', start, end) : null,
+      ]);
+      const rows = new Map(slots.map((r) => [r.slot, r]));
       const result = {
         summary: { revenue: sales.revenue, orders: sales.orders, cups: items.reduce((n, i) => n + i.qty, 0) },
-        buckets,
-        items: items.map((i) => ({ ...i })),
+        buckets: Array.from({ length: count }, (_, i) => {
+          const r = rows.get(first + i);
+          return { slot: first + i, revenue: r?.revenue ?? 0, orders: r?.orders ?? 0 };
+        }),
+        items,
       };
-      if (period === 'day') {
-        result.orders = all('SELECT id, table_no, total, paid_at FROM orders WHERE paid_at >= ? AND paid_at < ? ORDER BY paid_at', start, end)
-          .map((o) => ({ no: o.id, table: o.table_no, total: o.total, paidAt: o.paid_at, items: itemsOf(o.id) }));
-      }
+      if (paid) result.orders = await withItems(paid.map((o) => ({ no: o.id, table: o.table_no, total: o.total, paidAt: o.paid_at })));
       return result;
     },
   };

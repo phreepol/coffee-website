@@ -38,7 +38,8 @@ function render() {
   $('current').hidden = !here;
   $('fields').hidden = here || blocked;
   $('info').hidden = !blocked;
-  $('info').textContent = `ร้านยังไม่ได้ตั้งบัญชี กรุณาเปิด http://localhost:${location.port || 80}/login บนคอมพิวเตอร์ที่รันระบบ`;
+  $('info').textContent = location.protocol === 'https:' ? 'ร้านยังไม่ได้ตั้งบัญชี ให้เพิ่ม SETUP_CODE ใน Environment Variables ของ Vercel แล้ว Redeploy'
+    : `ร้านยังไม่ได้ตั้งบัญชี กรุณาเปิด http://localhost:${location.port || 80}/login บนคอมพิวเตอร์ที่รันระบบ`;
   $('password').autocomplete = isNew ? 'new-password' : 'current-password';
   $('password').minLength = isNew ? 8 : 0;
   $('againrow').hidden = !isNew;

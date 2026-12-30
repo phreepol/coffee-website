@@ -3,30 +3,25 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { promptpayPayload } from './promptpay.js';
 
+const FRESH = { shopName: 'Coffee House', promptpayId: '', promptpayName: '', tables: 10, port: 3000, baseUrl: '' };
+
+// file เป็น null บน Vercel ซึ่งเขียนไฟล์ไม่ได้ ใช้ค่าเริ่มต้นกับ Environment เท่านั้น
 export function loadConfig(file, env = process.env) {
-  if (!fs.existsSync(file)) {
-    const fresh = {
-      shopName: 'Coffee House',
-      promptpayId: '',
-      promptpayName: '',
-      tables: 10,
-      port: 3000,
-      baseUrl: '',
-    };
-    fs.writeFileSync(file, JSON.stringify(fresh, null, 2) + '\n');
+  if (file && !fs.existsSync(file)) {
+    fs.writeFileSync(file, JSON.stringify(FRESH, null, 2) + '\n');
     console.log(`สร้างไฟล์ตั้งค่าใหม่แล้ว: ${file}`);
   }
   // ตัด BOM ออก เผื่อแก้ไฟล์ด้วย Notepad
-  const c = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+  const c = file ? JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) : { ...FRESH };
   // บนโฮสต์ออนไลน์ ตั้งค่าผ่าน Environment แทนการแก้ไฟล์
   for (const [name, key] of [['SHOP_NAME', 'shopName'], ['PROMPTPAY_ID', 'promptpayId'], ['PROMPTPAY_NAME', 'promptpayName']])
     if (env[name]) c[key] = env[name].trim();
   if (env.TABLES) c.tables = Number(env.TABLES);
   if (env.PORT) c.port = Number(env.PORT);
-  const publicUrl = env.BASE_URL || env.RENDER_EXTERNAL_URL;
-  if (publicUrl) c.baseUrl = publicUrl;
+  if (env.BASE_URL) c.baseUrl = env.BASE_URL;
+  else if (env.VERCEL_PROJECT_PRODUCTION_URL) c.baseUrl = `https://${env.VERCEL_PROJECT_PRODUCTION_URL}`;
   c.setupCode = env.SETUP_CODE ?? '';
-  c.behindRender = env.RENDER === 'true';
+  c.onVercel = env.VERCEL === '1';
   const need = (ok, message) => { if (!ok) throw new Error(`config.json: ${message}`); };
   for (const key of ['shopName', 'promptpayId', 'promptpayName', 'baseUrl'])
     need(typeof c[key] === 'string', `${key} ต้องเป็นข้อความในเครื่องหมายคำพูด`);

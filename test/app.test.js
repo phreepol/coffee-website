@@ -30,11 +30,11 @@ const setupVia = (host) => new Promise((ok, fail) => {
 
 before(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coffee-'));
-  store = openStore(':memory:');
-  store.syncTables(2);
-  token = store.tables()[0].token;
+  store = await openStore(':memory:');
+  await store.syncTables(2);
+  token = (await store.tables())[0].token;
   const config = { shopName: 'T', promptpayId: '0812345678', promptpayName: 'ร้าน' };
-  server = createApp({ store, config, slipsDir: dir, baseUrl: 'http://shop.test' });
+  server = createApp({ store, config, baseUrl: 'http://shop.test' });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
   assert.deepEqual(await (await call('GET', '/api/setup')).json(), { needed: true, allowed: true, needCode: false });
@@ -48,12 +48,12 @@ before(async () => {
 after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
 test('ออนไลน์: ตั้งเจ้าของต้องใช้รหัสติดตั้ง คุกกี้เป็น Secure และจำกัดตาม IP จริง', async () => {
-  const s = openStore(':memory:');
-  const config = { shopName: 'T', promptpayId: '', setupCode: 'secret-code', behindRender: true };
-  const app = createApp({ store: s, config, slipsDir: dir, baseUrl: 'https://shop.test' });
+  const s = await openStore(':memory:');
+  const config = { shopName: 'T', promptpayId: '', setupCode: 'secret-code', onVercel: true };
+  const app = createApp({ store: s, config, baseUrl: 'https://shop.test' });
   await new Promise((r) => app.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${app.address().port}/api/setup`;
-  const post = (code, ip) => fetch(url, { method: 'POST', headers: { ...H, 'CF-Connecting-IP': ip }, body: JSON.stringify({ email: 'o@shop.test', password: 'owner-pass', code }) });
+  const post = (code, ip) => fetch(url, { method: 'POST', headers: { ...H, 'X-Forwarded-For': ip }, body: JSON.stringify({ email: 'o@shop.test', password: 'owner-pass', code }) });
   try {
     assert.deepEqual(await (await fetch(url)).json(), { needed: true, allowed: true, needCode: true });
     assert.equal((await post(undefined, '1.1.1.1')).status, 403);
@@ -68,8 +68,8 @@ test('ออนไลน์: ตั้งเจ้าของต้องใช
 
 test('ค่าจาก Environment ทับ config.json และไม่ถูกเขียนลงไฟล์', () => {
   const file = path.join(dir, 'config.json');
-  const c = loadConfig(file, { RENDER: 'true', PORT: '10000', RENDER_EXTERNAL_URL: 'https://x.onrender.com', SETUP_CODE: 'abc', TABLES: '4', PROMPTPAY_ID: '0812345678' });
-  assert.deepEqual([c.port, c.baseUrl, c.setupCode, c.tables, c.promptpayId, c.behindRender], [10000, 'https://x.onrender.com', 'abc', 4, '0812345678', true]);
+  const c = loadConfig(file, { VERCEL: '1', PORT: '10000', VERCEL_PROJECT_PRODUCTION_URL: 'x.vercel.app', SETUP_CODE: 'abc', TABLES: '4', PROMPTPAY_ID: '0812345678' });
+  assert.deepEqual([c.port, c.baseUrl, c.setupCode, c.tables, c.promptpayId, c.onVercel], [10000, 'https://x.vercel.app', 'abc', 4, '0812345678', true]);
   assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /abc|10000|0812345678/);
   assert.equal(loadConfig(file, {}).port, 3000);
   assert.throws(() => loadConfig(file, { TABLES: 'x' }), /tables/);
@@ -88,7 +88,7 @@ test('ลูกค้าเลือกโต๊ะเองจากหน้�
   assert.deepEqual(tables.map((t) => t.no), [1, 2]);
   const res = await call('POST', '/api/orders', { token: tables[1].token, items: [{ id: 1, qty: 1 }], requestId: 'pick-table-xxxxxxxxxxxx' });
   const { id } = await res.json();
-  assert.equal(store.order(id).table, 2);
+  assert.equal((await store.order(id)).table, 2);
 });
 
 test('สั่ง → แนบสลิป → ยืนยัน → รายงาน', async () => {
@@ -174,7 +174,7 @@ test('สมาชิก: สมัครแล้วสั่งได้ เ�
   const a = await join('a@mail.test'), b = await join('b@mail.test');
   assert.equal((await call('POST', '/api/register', { email: 'A@mail.test', password: 'member-pass' })).status, 409);
   assert.equal((await call('POST', '/api/register', { email: 'c@mail.test', password: 'short' })).status, 400);
-  const other = store.staffUsers()[0].id;
+  const other = (await store.staffUsers())[0].id;
   const res = await call('POST', '/api/orders', { token, items: [{ id: 1, qty: 2 }], requestId: 'member-order-xxxxxxxx', memberId: other }, { cookie: a });
   const { id } = await res.json();
   const mine = async (cookie) => (await (await call('GET', '/api/member/orders', null, { cookie })).json()).orders;
