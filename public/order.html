@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>สั่งเครื่องดื่ม | Coffee House</title>
+    <link rel="stylesheet" href="/app.css">
+    <script type="module" src="/order.js"></script>
+</head>
+<body class="order">
+    <header class="bar"><strong id="shop">☕ Coffee House</strong><span id="table" class="pill"></span></header>
+    <main id="main"><p class="empty">กำลังโหลดเมนู…</p></main>
+    <div class="cartbar" id="cartbar" hidden>
+        <span id="cartsum"></span>
+        <button class="btn" id="submit">สั่งและชำระเงิน</button>
+    </div>
+    <div id="toast" role="alert" hidden></div>
+</body>
+</html>

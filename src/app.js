@@ -1,0 +1,234 @@
+// เว็บเซิร์ฟเวอร์: ให้บริการหน้าเว็บและ API
+import http from 'node:http';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import QRCode from 'qrcode';
+import { AppError } from './store.js';
+import { promptpayPayload } from './promptpay.js';
+
+const ROOT = path.join(import.meta.dirname, '..');
+const MAX_JSON = 64 * 1024;
+const MAX_SLIP = 5 * 1024 * 1024;
+const SESSION_MS = 12 * 3600_000;
+
+// เฉพาะไฟล์ในรายการนี้เท่านั้นที่เปิดจากภายนอกได้
+const HTML = 'text/html; charset=utf-8', CSS = 'text/css; charset=utf-8', JS = 'text/javascript; charset=utf-8';
+const FILES = new Map([
+  ['/', ['index.html', HTML]],
+  ['/index.html', ['index.html', HTML]],
+  ['/style.css', ['style.css', CSS]],
+  ['/app.css', ['public/app.css', CSS]],
+  ['/common.js', ['public/common.js', JS]],
+  ['/home.js', ['public/home.js', JS]],
+  ...['order', 'status', 'login', 'staff', 'owner'].flatMap((p) => [
+    [`/${p}`, [`public/${p}.html`, HTML]],
+    [`/${p}.js`, [`public/${p}.js`, JS]],
+  ]),
+]);
+
+const HEADERS = {
+  'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob: https:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'same-origin',
+};
+
+const SLIP_TYPES = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
+// ดูชนิดไฟล์จากเนื้อไฟล์จริง ไม่เชื่อชื่อไฟล์หรือ Content-Type
+function slipExtension(b) {
+  if (b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'jpg';
+  if (b.subarray(0, 8).equals(Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'))) return 'png';
+  if (b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP') return 'webp';
+  throw new AppError(415, 'รองรับเฉพาะรูป JPG, PNG หรือ WebP');
+}
+
+async function readBody(req, limit) {
+  const tooBig = () => {
+    req.resume();
+    return new AppError(413, 'ไฟล์ใหญ่เกินไป (สูงสุด 5 MB)');
+  };
+  if (Number(req.headers['content-length']) > limit) throw tooBig();
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw tooBig();
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+async function readJson(req) {
+  let value;
+  try { value = JSON.parse((await readBody(req, MAX_JSON)).toString('utf8')); } catch (err) {
+    if (err instanceof AppError) throw err;
+  }
+  if (typeof value !== 'object' || value === null) throw new AppError(400, 'ข้อมูลไม่ถูกต้อง');
+  return value;
+}
+
+// จำกัดจำนวนครั้งต่อ key ภายในช่วงเวลา
+function limiter(max, windowMs) {
+  const hits = new Map();
+  const live = (key) => {
+    const h = hits.get(key);
+    if (h && h.until > Date.now()) return h;
+    hits.delete(key);
+  };
+  setInterval(() => { for (const key of hits.keys()) live(key); }, windowMs).unref();
+  return {
+    check(key) { if ((live(key)?.count ?? 0) >= max) throw new AppError(429, 'ทำรายการบ่อยเกินไป กรุณารอสักครู่'); },
+    hit(key) {
+      const h = live(key) ?? { count: 0, until: Date.now() + windowMs };
+      h.count++;
+      hits.set(key, h);
+    },
+    clear: (key) => hits.delete(key),
+  };
+}
+
+const samePassword = (a, b) => {
+  const digest = (s) => createHash('sha256').update(s).digest();
+  return timingSafeEqual(digest(a), digest(b));
+};
+
+export function createApp({ store, config, slipsDir, baseUrl }) {
+  const sessions = new Map(); // token -> { role, until }
+  const loginLimit = limiter(10, 15 * 60_000);
+  const orderLimit = limiter(60, 10 * 60_000);
+  const qrOptions = { margin: 2, width: 480 };
+
+  const sessionToken = (req) => /(?:^|;\s*)session=([\w-]+)/.exec(req.headers.cookie ?? '')?.[1];
+  function role(req) {
+    const s = sessions.get(sessionToken(req));
+    return s && s.until > Date.now() ? s.role : null;
+  }
+  const cookie = (value, maxAge) => ({ 'Set-Cookie': `session=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}` });
+
+  // [method, รูปแบบ URL, สิทธิ์ที่ต้องมี, ฟังก์ชัน] — ฟังก์ชันคืนค่าเป็น JSON ให้ลูกค้า
+  const routes = [
+    ['GET', /^\/api\/menu$/, null, () => ({ menu: store.menu().map(({ active, ...m }) => m) })],
+    ['GET', /^\/api\/table\/([\w-]+)$/, null, (_, [token]) => {
+      const table = store.tableByToken(token);
+      if (!table) throw new AppError(404, 'ไม่พบโต๊ะนี้ กรุณาสแกน QR ที่โต๊ะอีกครั้ง');
+      return { table, shopName: config.shopName };
+    }],
+    ['POST', /^\/api\/orders$/, null, async (req) => {
+      const { token, items, requestId } = await readJson(req);
+      const ip = req.socket.remoteAddress;
+      orderLimit.check(ip);
+      const id = store.createOrder({ token, items, requestId });
+      orderLimit.hit(ip);
+      return { id };
+    }],
+    ['GET', /^\/api\/orders\/([\w-]+)$/, null, async (_, [id]) => {
+      const order = { ...store.order(id), shopName: config.shopName };
+      if (!['awaiting_payment', 'rejected'].includes(order.status)) return order;
+      if (!config.promptpayId) return { ...order, demo: true };
+      return {
+        ...order,
+        payQr: await QRCode.toDataURL(promptpayPayload(config.promptpayId, order.total), qrOptions),
+        payTo: { id: config.promptpayId, name: config.promptpayName },
+      };
+    }],
+    ['PUT', /^\/api\/orders\/([\w-]+)\/slip$/, null, async (req, [id]) => {
+      store.order(id); // ไม่มีออร์เดอร์ = 404 ก่อนรับไฟล์
+      const body = await readBody(req, MAX_SLIP);
+      const file = `${randomUUID()}.${slipExtension(body)}`;
+      const full = path.join(slipsDir, file);
+      await fs.writeFile(full, body, { flag: 'wx' });
+      let old;
+      try { old = store.attachSlip(id, file); } catch (err) {
+        await fs.rm(full, { force: true });
+        throw err;
+      }
+      if (old) await fs.rm(path.join(slipsDir, old), { force: true });
+      return { ok: true };
+    }],
+
+    ['POST', /^\/api\/login$/, null, async (req) => {
+      const { password } = await readJson(req);
+      const ip = req.socket.remoteAddress;
+      loginLimit.check(ip);
+      const given = typeof password === 'string' ? password : '';
+      const found = samePassword(given, config.ownerPassword) ? 'owner' : samePassword(given, config.staffPassword) ? 'staff' : null;
+      if (!found) {
+        loginLimit.hit(ip);
+        throw new AppError(401, 'รหัสผ่านไม่ถูกต้อง');
+      }
+      loginLimit.clear(ip);
+      for (const [key, s] of sessions) if (s.until <= Date.now()) sessions.delete(key);
+      const token = randomBytes(32).toString('base64url');
+      sessions.set(token, { role: found, until: Date.now() + SESSION_MS });
+      return { $headers: cookie(token, SESSION_MS / 1000), role: found };
+    }],
+    ['POST', /^\/api\/logout$/, null, (req) => {
+      sessions.delete(sessionToken(req));
+      return { $headers: cookie('', 0), ok: true };
+    }],
+
+    ['GET', /^\/api\/staff\/orders$/, 'staff', (req) => ({ role: role(req), orders: store.board() })],
+    ['GET', /^\/api\/staff\/orders\/(\d+)\/slip$/, 'staff', async (_, [id]) => {
+      const file = store.slip(Number(id));
+      return { $file: await fs.readFile(path.join(slipsDir, file)), type: SLIP_TYPES[path.extname(file).slice(1)] };
+    }],
+    ['POST', /^\/api\/staff\/orders\/(\d+)\/(\w+)$/, 'staff', async (req, [id, action]) => {
+      const { reason } = await readJson(req);
+      store.act(Number(id), action, { reason });
+      return { ok: true };
+    }],
+
+    ['GET', /^\/api\/owner\/report$/, 'owner', (_, __, query) => store.report(query.get('period'), query.get('date'))],
+    ['GET', /^\/api\/owner\/menu$/, 'owner', () => ({ menu: store.menu(true) })],
+    ['POST', /^\/api\/owner\/menu$/, 'owner', async (req) => { store.saveMenu(null, await readJson(req)); return { ok: true }; }],
+    ['PUT', /^\/api\/owner\/menu\/(\d+)$/, 'owner', async (req, [id]) => { store.saveMenu(Number(id), await readJson(req)); return { ok: true }; }],
+    ['GET', /^\/api\/owner\/tables$/, 'owner', async () => ({
+      shopName: config.shopName,
+      demo: !config.promptpayId,
+      tables: await Promise.all(store.tables().map(async ({ no, token }) => {
+        const url = `${baseUrl}/order?t=${token}`;
+        return { no, url, qr: await QRCode.toDataURL(url, qrOptions) };
+      })),
+    })],
+  ];
+
+  async function handle(req, res) {
+    const url = new URL(req.url, 'http://localhost');
+    const send = (status, type, body, extra = {}) => {
+      res.writeHead(status, { ...HEADERS, 'Content-Type': type, 'Cache-Control': 'no-store', ...extra });
+      res.end(body);
+    };
+    const json = (status, value, extra) => send(status, 'application/json; charset=utf-8', JSON.stringify(value), extra);
+
+    try {
+      if (!url.pathname.startsWith('/api/')) {
+        const file = req.method === 'GET' || req.method === 'HEAD' ? FILES.get(url.pathname) : undefined;
+        if (!file) return send(404, 'text/plain; charset=utf-8', 'ไม่พบหน้านี้');
+        return send(200, file[1], await fs.readFile(path.join(ROOT, file[0])), { 'Cache-Control': 'no-cache' });
+      }
+      for (const [method, pattern, need, fn] of routes) {
+        const match = method === req.method && pattern.exec(url.pathname);
+        if (!match) continue;
+        // เว็บอื่นใส่ header นี้ข้ามโดเมนไม่ได้ จึงกัน CSRF
+        if (method !== 'GET' && req.headers['x-coffee'] !== '1') throw new AppError(403, 'คำขอไม่ได้รับอนุญาต');
+        if (need) {
+          const who = role(req);
+          if (!who) throw new AppError(401, 'กรุณาเข้าสู่ระบบ');
+          if (need === 'owner' && who !== 'owner') throw new AppError(403, 'เฉพาะเจ้าของร้าน');
+        }
+        const { $headers, $file, ...body } = await fn(req, match.slice(1), url.searchParams);
+        return $file ? send(200, body.type, $file) : json(200, body, $headers);
+      }
+      throw new AppError(404, 'ไม่พบข้อมูล');
+    } catch (err) {
+      if (err instanceof AppError) return json(err.status, { error: err.message });
+      console.error(err);
+      if (!res.headersSent) json(500, { error: 'ระบบขัดข้อง กรุณาลองใหม่' });
+    }
+  }
+
+  return http.createServer((req, res) => {
+    handle(req, res).catch((err) => { console.error(err); res.destroy(); });
+  });
+}

@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>คิวออร์เดอร์ | Coffee House</title>
+    <link rel="stylesheet" href="/app.css">
+    <script type="module" src="/staff.js"></script>
+</head>
+<body class="staff">
+    <header class="bar">
+        <strong>☕ คิวออร์เดอร์</strong>
+        <nav>
+            <button class="ghost" id="sound">🔕 เปิดเสียงเตือน</button>
+            <a class="ghost" id="ownerlink" href="/owner" hidden>แดชบอร์ด</a>
+            <button class="ghost" id="logout">ออกจากระบบ</button>
+        </nav>
+    </header>
+    <p class="offline" id="offline" role="alert" hidden>เชื่อมต่อระบบไม่ได้ ออร์เดอร์ที่เห็นอาจไม่ล่าสุด กำลังลองใหม่…</p>
+    <main class="board" id="board"></main>
+    <dialog id="slip"></dialog>
+    <div id="toast" role="alert" hidden></div>
+</body>
+</html>
